@@ -1,0 +1,28 @@
+# Gradle / build
+.gradle/
+.kotlin/
+build/
+*/build/
+local.properties
+captures/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 签名密钥（绝不入库）
+keystore/
+*.jks
+*.keystore
+
+# 构建产物
+*.apk
+*.aab
+*.idsig
+output-metadata.json
+
+# 系统
+.DS_Store
+Thumbs.db
