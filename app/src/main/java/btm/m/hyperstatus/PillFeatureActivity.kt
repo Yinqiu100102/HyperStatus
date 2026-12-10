@@ -18,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import btm.m.hyperstatus.ui.util.PageScaffold
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -32,6 +34,12 @@ import top.yukonga.miuix.kmp.theme.ThemeController
 class PillFeatureActivity : ComponentActivity() {
 
     private lateinit var ui: UiPrefs
+    private val resumeTick = mutableIntStateOf(0)
+
+    override fun onResume() {
+        super.onResume()
+        resumeTick.intValue++
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,11 +87,16 @@ class PillFeatureActivity : ComponentActivity() {
         var pkgsText by remember {
             mutableStateOf(rdStr(Config.KEY_PKGS)?.takeIf { it.isNotBlank() } ?: Config.DEFAULT_PKGS)
         }
+        // 模块没被注入时，这一页的开关同样不会生效，得说清楚
+        var hookActive by remember { mutableStateOf<Boolean?>(null) }
 
         val selected = PkgRules.rememberSelected(pkgsText)
 
-        LaunchedEffect(Unit) {
+        LaunchedEffect(resumeTick.intValue) {
             pkgsText = rdStr(Config.KEY_PKGS)?.takeIf { it.isNotBlank() } ?: Config.DEFAULT_PKGS
+            hookActive = withContext(Dispatchers.IO) {
+                HookStatus.probe(this@PillFeatureActivity, 1200L) == HookStatus.ACTIVE
+            }
         }
 
         PageScaffold(
@@ -91,6 +104,21 @@ class PillFeatureActivity : ComponentActivity() {
             isBlurEnabled = ui.blurEnabled,
             onBack = { finish() },
         ) {
+            if (hookActive == false) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp)
+                            .padding(top = 12.dp)
+                    ) {
+                        top.yukonga.miuix.kmp.basic.BasicComponent(
+                            title = "模块未激活",
+                            summary = "在 LSPosed 里启用模块并重启系统界面后，这里的设置才会生效",
+                        )
+                    }
+                }
+            }
+
             item { SmallTitle(text = "行为") }
             item {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {

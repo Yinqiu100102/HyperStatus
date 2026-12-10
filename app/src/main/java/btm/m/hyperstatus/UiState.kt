@@ -88,9 +88,10 @@ object PkgRules {
 /**
  * 打开 LSPosed 管理器。
  *
- * 之前用「包名含 lsp 且含 manager」做模糊匹配，会把无关应用（各种 manager）
- * 也命中，点一下跳到了错的软件。现在只认 lsposed 这一个关键字，
- * 并且要求它出现在包名或 Activity 类名里；全都找不到就报错，不再瞎跳。
+ * 只认「包名或应用名里带 lsposed」的包，不按 manager 这类泛词匹配，
+ * 也不再退回 android_secret_code://5776733：那个 Intent 在部分 ROM（HyperOS
+ * 就是其中之一）上会被 com.android.shell 的 receiver 接走，于是「打开 LSPosed」
+ * 变成了打开 shell。找不到就明确报错让用户手动打开，绝不乱跳。
  */
 fun openLsposedManager(ctx: Context, onFail: ((String) -> Unit)? = null) {
     val pm = ctx.packageManager
@@ -103,53 +104,38 @@ fun openLsposedManager(ctx: Context, onFail: ((String) -> Unit)? = null) {
         false
     }
 
-    // 一级：LSPosed 的标准包名
-    for (pkg in listOf(
+    /** 包名或应用显示名里带 lsposed 才算 LSPosed 管理器 */
+    fun looksLikeLsposed(pkg: String): Boolean {
+        if (pkg.contains("lsposed", ignoreCase = true)) return true
+        return runCatching {
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        }.getOrNull()?.contains("lsposed", ignoreCase = true) == true
+    }
+
+    val known = listOf(
         "org.lsposed.manager",
         "io.github.lsposed.manager",
         "com.lsposed.manager",
-    )) {
-        pm.getLaunchIntentForPackage(pkg)?.let { if (launch(it)) return }
-    }
-
-    // 二级：遍历桌面入口，只认包名或 Activity 类名里含 lsposed 的
-    val launchers = runCatching {
-        pm.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
-            0,
-        )
+    )
+    // 内置版/改包名的版本：按应用名兜底扫一遍（QUERY_ALL_PACKAGES 已声明）
+    val installed = runCatching {
+        pm.getInstalledApplications(0)
+            .map { it.packageName }
+            .filter { looksLikeLsposed(it) }
     }.getOrDefault(emptyList())
 
-    val hit = launchers.firstOrNull { ri ->
-        val pkg = ri.activityInfo.packageName.lowercase()
-        val cls = ri.activityInfo.name.lowercase()
-        pkg.contains("lsposed") || cls.contains("lsposed")
-    }
-    if (hit != null) {
-        val intent = Intent().apply {
-            setClassName(hit.activityInfo.packageName, hit.activityInfo.name)
-        }
-        if (launch(intent)) return
-    }
-
-    // 三级：有些内置版改了包名，但保留 LSPosed 的 Activity 类名
+    // 内置版可能改了包名但保留 LSPosed 的 Activity 类名
     val knownClasses = listOf(
-        "org.lsposed.manager.ui.activity.MainActivity",
         "org.lsposed.manager.ui.activity.SplashActivity",
+        "org.lsposed.manager.ui.activity.MainActivity",
     )
-    val packages = launchers.map { it.activityInfo.packageName }.distinct()
-    for (pkg in packages) {
+
+    for (pkg in (known + installed).distinct()) {
+        pm.getLaunchIntentForPackage(pkg)?.let { if (launch(it)) return }
         for (cls in knownClasses) {
-            val intent = Intent().apply { setClassName(pkg, cls) }
-            if (launch(intent)) return
+            if (launch(Intent().setClassName(pkg, cls))) return
         }
     }
 
-    // 四级：LSPosed 的拨号密令
-    val secret = Intent("android.telephony.action.SECRET_CODE").apply {
-        data = android.net.Uri.parse("android_secret_code://5776733")
-    }
-    if (launch(secret)) return
-
-    onFail?.invoke("没找到 LSPosed 管理器，请确认已安装")
+    onFail?.invoke("没找到 LSPosed 管理器：图标可能被隐藏了，请从模块通知或系统设置里打开")
 }
