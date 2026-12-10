@@ -11,8 +11,8 @@ android {
         applicationId = "btm.m.hyperstatus"
         minSdk = 35
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.1.0-rc1"
+        versionCode = 11
+        versionName = "0.1.0-rc02"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -66,7 +66,7 @@ dependencies {
     // Xposed API 只参与编译，不打进 APK
     compileOnly(files("libs/api-82.jar"))
 
-    // Miuix 0.9.5-rc05
+    // Miuix 0.9.5-rc05（0.9.5 最新的 rc，全部模块统一使用）
     val miuix = "0.9.5-rc05"
     implementation("top.yukonga.miuix.kmp:miuix-ui:$miuix")
     implementation("top.yukonga.miuix.kmp:miuix-preference:$miuix")

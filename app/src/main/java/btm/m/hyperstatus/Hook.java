@@ -29,6 +29,7 @@ public class Hook implements IXposedHookLoadPackage {
             "com.android.systemui.shared.system.TaskStackChangeListener";
 
     private static boolean sHooked;
+    private static int sHookCount;
     private static long sLastLog;
 
     @Override
@@ -69,6 +70,7 @@ public class Hook implements IXposedHookLoadPackage {
                     });
             XLog.i("hooked " + className + "#onDraw");
             sHooked = true;
+            sHookCount++;
         } catch (Throwable t) {
             XLog.e("hook " + className + " failed", t);
         }
@@ -155,17 +157,28 @@ public class Hook implements IXposedHookLoadPackage {
                             } catch (Throwable t) {
                                 XLog.e("start controller", t);
                             }
+                            try {
+                                // 把「模块真的活在 SystemUI 里」这件事告诉应用侧。
+                                // 单独 try：状态通道不能因为控制器出问题而一起挂掉
+                                HookStatus.install((Context) param.thisObject, sHookCount);
+                            } catch (Throwable t) {
+                                XLog.e("install hook status", t);
+                            }
                         }
                     });
         } catch (Throwable t) {
             XLog.e("hook Application failed", t);
             try {
-                PillController.start(android.app.AndroidAppHelper.currentApplication(),
-                        lpparam.classLoader);
+                android.app.Application app = android.app.AndroidAppHelper.currentApplication();
+                try {
+                    PillController.start(app, lpparam.classLoader);
+                } catch (Throwable ignored) {
+                }
+                HookStatus.install(app, sHookCount);
             } catch (Throwable ignored) {
             }
         }
-        XposedBridge.log("HidePill: hook install finished, hooked=" + sHooked);
+        XposedBridge.log("HidePill: hook install finished, hooked=" + sHooked
+                + " count=" + sHookCount);
     }
 }
-

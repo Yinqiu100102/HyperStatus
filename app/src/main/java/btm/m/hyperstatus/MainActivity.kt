@@ -47,9 +47,12 @@ import btm.m.hyperstatus.ui.component.PagerNavigationSpringSpec
 import btm.m.hyperstatus.ui.util.PageScaffold
 import btm.m.hyperstatus.ui.util.isInDarkTheme
 import btm.m.hyperstatus.ui.util.rememberBlurBackdrop
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -66,10 +69,10 @@ import top.yukonga.miuix.kmp.icon.symbol.HomeScreen
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.icon.symbol.Tune
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
-import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 import androidx.compose.foundation.MutatePriority
@@ -168,6 +171,27 @@ class MainActivity : ComponentActivity() {
         checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") ==
             PackageManager.PERMISSION_GRANTED
 
+    /**
+     * 真的去问一次 SystemUI「模块还活着吗」。
+     *
+     * 不能看 hidepill_enabled：那是业务开关，模块没被 LSPosed 注入时它照样是 1。
+     * 这里用 HookStatus 的握手，只有钩子实际运行才会回话。
+     */
+    private suspend fun detectActivation(): Activation {
+        // 两次尝试：刚重启完系统界面时，钩子可能还没挂上 ContentObserver
+        repeat(2) { attempt ->
+            val code = withContext(Dispatchers.IO) {
+                HookStatus.probe(this@MainActivity, 1500L)
+            }
+            when (code) {
+                HookStatus.ACTIVE -> return Activation.Active
+                HookStatus.NO_PERMISSION -> return Activation.NoPermission
+            }
+            if (attempt == 0) delay(700)
+        }
+        return Activation.Inactive
+    }
+
     // ---------- 主界面 ----------
 
     private val pageCount = 4
@@ -197,10 +221,27 @@ class MainActivity : ComponentActivity() {
         var granted by remember { mutableStateOf(hasGrant()) }
         var autoGranted by remember { mutableStateOf(false) }
 
+        // 激活状态必须实测，不能跟着 enabled 走
+        var activation by remember { mutableStateOf(Activation.Checking) }
+        var hookSeen by remember { mutableStateOf(0L) }
+        var hookCount by remember { mutableIntStateOf(0) }
+        var checkTick by remember { mutableIntStateOf(0) }
+
         LaunchedEffect(refreshTick.intValue) {
             pkgsText = rdStr(Config.KEY_PKGS)?.takeIf { it.isNotBlank() } ?: Config.DEFAULT_PKGS
             granted = hasGrant()
             enabled = rdInt(Config.KEY_ENABLED, 1) != 0
+        }
+
+        LaunchedEffect(refreshTick.intValue, checkTick) {
+            activation = Activation.Checking
+            activation = detectActivation()
+            hookSeen = HookStatus.lastSeen(this@MainActivity)
+            hookCount = HookStatus.hookCount(this@MainActivity)
+            android.util.Log.i(
+                "HidePill",
+                "activation=$activation seen=$hookSeen hooks=$hookCount",
+            )
         }
 
         val selected = PkgRules.rememberSelected(pkgsText)
@@ -213,7 +254,11 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) {
             if (!hasGrant() && !autoGranted) {
                 autoGranted = true
-                grant { apply(it) }
+                grant {
+                    apply(it)
+                    // 首次启动时检测往往先于授权完成，拿到权限后要重测一次
+                    checkTick++
+                }
             }
         }
 
@@ -310,6 +355,9 @@ class MainActivity : ComponentActivity() {
             ) { page ->
                 when (page) {
                     0 -> HomePage(
+                        activation = activation,
+                        hookSeen = hookSeen,
+                        hookCount = hookCount,
                         enabled = enabled,
                         granted = granted,
                         err = err,
@@ -319,12 +367,32 @@ class MainActivity : ComponentActivity() {
                             enabled = v
                             apply(wrInt(Config.KEY_ENABLED, if (v) 1 else 0))
                         },
-                        onGrant = { grant { apply(it) } },
-                        onRestartSystemUI = { restartSystemUI { apply(it) } },
+                        onGrant = {
+                            grant {
+                                apply(it)
+                                checkTick++
+                            }
+                        },
+                        onRecheck = { checkTick++ },
+                        onOpenLsposed = {
+                            openLsposedManager(this@MainActivity) { msg -> err = msg }
+                        },
+                        onRestartSystemUI = {
+                            restartSystemUI {
+                                apply(it)
+                                // SystemUI 要过一两秒才重新起来，等它把钩子挂回去再测
+                                activation = Activation.Checking
+                                scope.launch {
+                                    delay(2500)
+                                    checkTick++
+                                }
+                            }
+                        },
                     )
 
                     1 -> FeaturesPage(
                         enabled = enabled,
+                        hookActive = activation == Activation.Active,
                         blurEnabled = blurEnabled,
                         onOpenPillFeature = {
                             startActivity(
@@ -352,6 +420,9 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun HomePage(
+        activation: Activation,
+        hookSeen: Long,
+        hookCount: Int,
         enabled: Boolean,
         granted: Boolean,
         err: String?,
@@ -359,18 +430,25 @@ class MainActivity : ComponentActivity() {
         blurEnabled: Boolean,
         onEnabled: (Boolean) -> Unit,
         onGrant: () -> Unit,
+        onRecheck: () -> Unit,
+        onOpenLsposed: () -> Unit,
         onRestartSystemUI: () -> Unit,
     ) {
         PageScaffold(title = "HyperStatus", isBlurEnabled = blurEnabled) {
             item {
                 val dark = isInDarkTheme()
+                val active = activation == Activation.Active
                 val cardColor = when {
-                    enabled && !dark -> Color(0xFFDEFAE4)
-                    enabled && dark -> Color(0xFF0D2B1F)
-                    !enabled && !dark -> Color(0xFFF0F1F2)
+                    active && !dark -> Color(0xFFDEFAE4)
+                    active && dark -> Color(0xFF0D2B1F)
+                    !dark -> Color(0xFFF0F1F2)
                     else -> Color(0xFF24262B)
                 }
-                val accent = if (enabled) Color(0xFF3ACA68) else Color(0xFF9AA0A6)
+                val accent = when (activation) {
+                    Activation.Active -> Color(0xFF3ACA68)
+                    Activation.Checking -> Color(0xFFB4BAC1)
+                    else -> Color(0xFF9AA0A6)
+                }
                 val titleColor = if (dark) Color.White else Color(0xFF111111)
                 val bodyColor = if (dark) {
                     Color.White.copy(alpha = 0.88f)
@@ -405,24 +483,24 @@ class MainActivity : ComponentActivity() {
                                 .padding(start = 20.dp, top = 16.dp, end = 104.dp),
                         ) {
                             Text(
-                                text = if (enabled) "模块已激活" else "模块未激活",
+                                text = when (activation) {
+                                    Activation.Checking -> "正在检测…"
+                                    Activation.Active -> "模块已激活"
+                                    else -> "模块未激活"
+                                },
                                 style = MiuixTheme.textStyles.title2,
                                 fontWeight = FontWeight.Bold,
                                 color = titleColor,
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                text = "版本：0.1.0-rc1",
+                                text = "版本：0.1.0-rc02",
                                 style = MiuixTheme.textStyles.body2,
                                 color = bodyColor,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = if (enabled) {
-                                    "LSPosed · ${if (enabled) "已启用" else "已停用"}"
-                                } else {
-                                    "请在 LSPosed 中启用并重启系统界面"
-                                },
+                                text = activationHint(activation, hookSeen, hookCount),
                                 style = MiuixTheme.textStyles.footnote2,
                                 color = hintColor,
                             )
@@ -462,8 +540,20 @@ class MainActivity : ComponentActivity() {
                         checked = enabled,
                         onCheckedChange = onEnabled,
                         title = "启用模块",
-                        summary = if (enabled) "已生效" else "已关闭",
+                        summary = when {
+                            !enabled -> "已关闭"
+                            activation == Activation.Active -> "已开启，正在生效"
+                            activation == Activation.NoPermission -> "已开启（无法确认是否生效）"
+                            else -> "已开启（模块未激活，暂不生效）"
+                        },
                     )
+                    if (!granted) {
+                        BasicComponent(
+                            title = "授予写入设置权限",
+                            summary = "没有这个权限，设置存不下来，也检测不了激活状态",
+                            onClick = onGrant,
+                        )
+                    }
                     if (err != null) {
                         BasicComponent(title = "提示", summary = err)
                     }
@@ -473,6 +563,16 @@ class MainActivity : ComponentActivity() {
             item { SmallTitle(text = "模块") }
             item {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
+                    ArrowPreference(
+                        title = "打开 LSPosed",
+                        summary = "在模块页启用并勾选「系统界面」作用域",
+                        onClick = onOpenLsposed,
+                    )
+                    ArrowPreference(
+                        title = "重新检测激活状态",
+                        summary = "在 LSPosed 里改过配置后点这里复查",
+                        onClick = onRecheck,
+                    )
                     ArrowPreference(
                         title = "重启系统界面",
                         summary = "改完设置后让它立即生效",
@@ -488,6 +588,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun FeaturesPage(
         enabled: Boolean,
+        hookActive: Boolean,
         blurEnabled: Boolean,
         onOpenPillFeature: () -> Unit,
     ) {
@@ -497,7 +598,11 @@ class MainActivity : ComponentActivity() {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
                     ArrowPreference(
                         title = "小横条功能",
-                        summary = if (enabled) "桌面已隐藏" else "桌面未隐藏",
+                        summary = when {
+                            !hookActive -> "模块未激活，设置暂不生效"
+                            enabled -> "桌面已隐藏"
+                            else -> "桌面未隐藏"
+                        },
                         onClick = onOpenPillFeature,
                     )
                 }
@@ -527,7 +632,7 @@ class MainActivity : ComponentActivity() {
                         var expanded by remember { mutableStateOf(false) }
                         val currentIndex = themeMode.coerceIn(0, UiPrefs.MODES.lastIndex)
 
-                        WindowDropdownPreference(
+                        OverlayDropdownPreference(
                             title = "主题模式",
                             summary = UiPrefs.MODE_LABELS[currentIndex],
                             items = UiPrefs.MODE_LABELS,
@@ -612,7 +717,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "v0.1.0-rc1 · LSPosed 模块",
+                                text = "v0.1.0-rc02 · LSPosed 模块",
                                 style = MiuixTheme.textStyles.footnote1,
                                 color = cs.onSurfaceVariantSummary,
                             )
@@ -624,7 +729,7 @@ class MainActivity : ComponentActivity() {
             item { SmallTitle(text = "模块") }
             item {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
-                    AboutRow("版本", "0.1.0-rc1")
+                    AboutRow("版本", "0.1.0-rc02")
                     AboutRow("界面框架", "Miuix 0.9.5-rc05")
                     AboutRow("作用域", "com.android.systemui")
                 }
@@ -633,6 +738,13 @@ class MainActivity : ComponentActivity() {
             item { SmallTitle(text = "关于") }
             item {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
+                    BasicComponent(
+                        title = "项目仓库",
+                        summary = "GitHub · Yinqiu100102/HyperStatus",
+                        onClick = {
+                            openUrl("https://github.com/Yinqiu100102/HyperStatus")
+                        },
+                    )
                     BasicComponent(
                         title = "反馈与建议",
                         summary = "https://www.coolapk.com/u/35129774",
@@ -680,5 +792,45 @@ class MainActivity : ComponentActivity() {
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
+    }
+}
+
+/**
+ * 模块在 SystemUI 里的真实状态。
+ *
+ * 注意它和 `hidepill_enabled`（用户的功能开关）是两回事：
+ * 用户把开关打开，模块没被 LSPosed 注入时依然是 [Inactive]。
+ */
+private enum class Activation { Checking, Active, Inactive, NoPermission }
+
+private fun activationHint(
+    activation: Activation,
+    lastSeen: Long,
+    hookCount: Int,
+): String = when (activation) {
+    Activation.Checking -> "正在确认 LSPosed 是否已注入系统界面…"
+    Activation.Active ->
+        if (hookCount > 0) {
+            "LSPosed · 已注入系统界面（$hookCount 个钩子）"
+        } else {
+            "LSPosed · 已注入，但钩子一个都没挂上"
+        }
+
+    Activation.NoPermission -> "缺少写入设置权限，无法检测激活状态"
+    Activation.Inactive ->
+        if (lastSeen > 0) {
+            "上次生效 ${agoText(lastSeen)} · 改动后请重启系统界面"
+        } else {
+            "请在 LSPosed 中启用模块并重启系统界面"
+        }
+}
+
+private fun agoText(ts: Long): String {
+    val d = (System.currentTimeMillis() - ts).coerceAtLeast(0L)
+    return when {
+        d < 60_000L -> "刚刚"
+        d < 3_600_000L -> "${d / 60_000L} 分钟前"
+        d < 86_400_000L -> "${d / 3_600_000L} 小时前"
+        else -> "${d / 86_400_000L} 天前"
     }
 }

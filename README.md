@@ -2,7 +2,7 @@
 
 LSPosed 模块：**桌面隐藏底部手势小横条，进入应用自动恢复**。
 
-当前版本 `0.1.0-rc1`，包名 `btm.m.hyperstatus`，作用域 `com.android.systemui`。
+当前版本 `0.1.0-rc02`，包名 `btm.m.hyperstatus`，作用域 `com.android.systemui`。
 
 ---
 
@@ -84,6 +84,31 @@ release 开启了 `isMinifyEnabled` + `isShrinkResources`，dex 从 24 MB 压到
 3. 重启系统界面（首页有按钮）或重启手机
 4. 首次使用会尝试通过 `su` 自动授予 `WRITE_SECURE_SETTINGS`
    - 没 root 授权时手动执行：`adb shell pm grant btm.m.hyperstatus android.permission.WRITE_SECURE_SETTINGS`
+
+---
+
+## 激活状态检测
+
+首页那张卡片显示的是「模块有没有真的被 LSPosed 注入进 SystemUI」，**不是**功能开关。
+
+应用进程里既没有 `XposedBridge`，也问不到 LSPosed 的启用状态，所以不能靠读配置判断。
+现在的做法是一次握手，通道借用 `Settings.Global`（两边都能碰，SystemUI 又是 system uid）：
+
+1. 应用侧写一个随机 token 到 `hidepill_probe`，并监听 `hidepill_ack`
+2. 只有真的活着的 SystemUI 侧（`Hook` 里注册的 `ContentObserver`）会把 token 原样写回 `hidepill_ack`
+3. 应用侧等到回写才显示「模块已激活」，1.5 秒内没等到就是「模块未激活」
+
+好处是状态可证伪：模块在 LSPosed 里被关掉、或者作用域没勾选，握手就没回应；
+反过来只要还能握手，就说明钩子确实在跑。页面在 `onResume` 时重测，也可以点「重新检测激活状态」手动复查。
+
+握手用的键都只是内部状态，和用户配置分开：
+
+| 键 | 含义 |
+|---|---|
+| `hidepill_probe` | 应用侧写入的探测 token |
+| `hidepill_ack` | SystemUI 侧回写的 token |
+| `hidepill_hook_seen` | SystemUI 最后一次被确认活着的时间戳（用于显示「上次生效」） |
+| `hidepill_hook_count` | 上次加载时挂上的钩子数量，`0` 表示注入了但一个钩子都没挂上 |
 
 ---
 

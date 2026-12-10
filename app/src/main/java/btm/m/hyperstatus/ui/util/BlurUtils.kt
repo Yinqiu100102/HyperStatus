@@ -35,10 +35,13 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  */
 object TopBarBlurConfig {
     /** 模糊半径（dp），模糊最强处的强度 */
-    const val BlurRadius: Float = 30f
+    const val BlurRadius: Float = 20f
 
-    /** 渐变曲线指数：1 = 线性；>1 让模糊更快衰减到清晰端 */
-    const val GradientCurve: Float = 5f
+    /**
+     * 渐变曲线指数：1 = 线性；>1 让变化集中到「清晰端」（顶栏底部只剩很窄一段在过渡，
+     * 视觉上就是一道硬分界），<1 则集中到「强模糊端」。这里用线性，让模糊沿整条顶栏匀开。
+     */
+    const val GradientCurve: Float = 1f
 
     /** 渐进模糊的结束比例：越大，模糊区越往下延伸，与清晰区的分界越分散 */
     const val GradientEndFraction: Float = 1f

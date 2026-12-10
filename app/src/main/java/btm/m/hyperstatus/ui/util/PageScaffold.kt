@@ -40,9 +40,9 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -73,8 +73,9 @@ fun PageScaffold(
         MiuixTheme.colorScheme.surface
     }
 
+    // 用 Scaffold 默认的 popupHost（MiuixPopupHost）：OverlayDropdownPreference 等
+    // overlay 弹窗都依赖它渲染，之前用空实现会让气泡弹不出来。
     Scaffold(
-        popupHost = { },
         topBar = {
             // 不再用 fadeIn 做「滚动才出现」——那会让未滚动时 alpha=0，关于页完全看不到模糊。
             // 现在所有页面一律常驻满强度模糊。
