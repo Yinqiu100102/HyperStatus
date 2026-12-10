@@ -1,8 +1,5 @@
 package btm.m.hyperstatus
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -73,6 +70,13 @@ class StatusBarActivity : ComponentActivity() {
         "写入失败：${t.javaClass.simpleName}"
     }
 
+    private fun wrLong(key: String, value: Long): String? = try {
+        Settings.Global.putLong(contentResolver, key, value)
+        null
+    } catch (t: Throwable) {
+        "写入失败：${t.javaClass.simpleName}"
+    }
+
     private fun wrInt(key: String, value: Int): String? = try {
         Settings.Global.putInt(contentResolver, key, value)
         if (Settings.Global.getInt(contentResolver, key, Int.MIN_VALUE) != value) "写入被拒绝" else null
@@ -89,14 +93,14 @@ class StatusBarActivity : ComponentActivity() {
         var qsOnly by remember { mutableStateOf(rdInt(Config.KEY_SB_QS_ONLY, 0) != 0) }
         var enabled by remember { mutableStateOf(rdInt(Config.KEY_SB_ENABLED, 1) != 0) }
         var hookActive by remember { mutableStateOf<Boolean?>(null) }
-        var diag by remember { mutableStateOf<String?>(null) }
+        var moduleEnabled by remember { mutableStateOf(rdInt(Config.KEY_ENABLED, 1) != 0) }
         var err by remember { mutableStateOf<String?>(null) }
 
         LaunchedEffect(resumeTick.intValue) {
             hidden = parseHidden(rdStr(Config.KEY_SB_HIDDEN))
             qsOnly = rdInt(Config.KEY_SB_QS_ONLY, 0) != 0
             enabled = rdInt(Config.KEY_SB_ENABLED, 1) != 0
-            diag = rdStr(Config.KEY_SB_DIAG)
+            moduleEnabled = rdInt(Config.KEY_ENABLED, 1) != 0
             hookActive = withContext(Dispatchers.IO) {
                 HookStatus.probe(this@StatusBarActivity, 1200L) == HookStatus.ACTIVE
             }
@@ -122,19 +126,6 @@ class StatusBarActivity : ComponentActivity() {
                 }
             }
 
-            if (!diag.isNullOrBlank()) {
-                item { SmallTitle(text = "模块自检") }
-                item {
-                    Card(modifier = Modifier.padding(horizontal = 12.dp)) {
-                        BasicComponent(
-                            title = "点按复制自检信息",
-                            summary = diag!!,
-                            onClick = { copyText(diag!!) },
-                        )
-                    }
-                }
-            }
-
             item { SmallTitle(text = "状态栏图标隐藏") }
             item {
                 Card(
@@ -149,11 +140,11 @@ class StatusBarActivity : ComponentActivity() {
                             err = wrInt(Config.KEY_SB_ENABLED, if (v) 1 else 0)
                         },
                         title = "状态栏图标隐藏",
-                        enabled = hookActive != false,
-                        summary = if (enabled) {
-                            "已启用，下面的图标开关生效"
-                        } else {
-                            "已关闭，所有图标恢复显示"
+                        enabled = hookActive != false && moduleEnabled,
+                        summary = when {
+                            !moduleEnabled -> "模块总开关已关闭，设置暂不生效"
+                            enabled -> "已启用，下面的图标开关生效"
+                            else -> "已关闭，所有图标恢复显示"
                         },
                     )
                 }
@@ -174,8 +165,12 @@ class StatusBarActivity : ComponentActivity() {
                                     err = wrStr(Config.KEY_SB_HIDDEN, hidden.joinToString(","))
                                 },
                                 title = icon.label,
-                                enabled = hookActive != false,
-                                summary = if (icon.slot in hidden) "已隐藏" else icon.summary,
+                                enabled = hookActive != false && moduleEnabled,
+                                summary = when {
+                                    icon.slot !in hidden -> icon.summary
+                                    icon.slot == "nfc" -> "已隐藏，控制中心里也不再显示"
+                                    else -> "已隐藏"
+                                },
                             )
                         }
                     }
@@ -193,7 +188,7 @@ class StatusBarActivity : ComponentActivity() {
                                 err = wrInt(Config.KEY_SB_QS_ONLY, if (v) 1 else 0)
                             },
                             title = "仅在控制中心显示",
-                            enabled = hookActive != false,
+                            enabled = hookActive != false && moduleEnabled,
                             summary = if (qsOnly) {
                                 "被关闭的图标只在状态栏隐藏，下拉控制中心仍能看到"
                             } else {
@@ -204,6 +199,32 @@ class StatusBarActivity : ComponentActivity() {
                 }
             }
 
+            item { SmallTitle(text = "其他") }
+            item {
+                Card(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 12.dp)
+                ) {
+                    BasicComponent(
+                        title = "恢复默认",
+                        summary = "清空本页设置，并撤掉写入状态栏与控制中心的全部屏蔽项",
+                        onClick = {
+                            hidden = emptySet()
+                            qsOnly = false
+                            enabled = true
+                            var e = wrStr(Config.KEY_SB_HIDDEN, "")
+                            if (e == null) e = wrInt(Config.KEY_SB_QS_ONLY, 0)
+                            if (e == null) e = wrInt(Config.KEY_SB_ENABLED, 1)
+                            if (e == null) {
+                                e = wrLong(Config.KEY_SB_RESET, System.currentTimeMillis())
+                            }
+                            err = e ?: "已恢复默认"
+                        },
+                    )
+                }
+            }
+
             if (err != null) {
                 item {
                     Card(modifier = Modifier.padding(horizontal = 12.dp)) {
@@ -211,15 +232,6 @@ class StatusBarActivity : ComponentActivity() {
                     }
                 }
             }
-        }
-    }
-
-    private fun copyText(text: String) {
-        try {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("HyperStatus", text))
-        } catch (t: Throwable) {
-            // 忽略：剪贴板不可用不影响功能
         }
     }
 
@@ -237,6 +249,8 @@ class StatusBarActivity : ComponentActivity() {
             SbIcon("location", "定位", "正在使用定位"),
             SbIcon("headset", "耳机", "耳机连接"),
             SbIcon("airplane", "飞行模式", "飞行模式状态"),
+            SbIcon("vpn", "VPN", "VPN 连接状态"),
+            SbIcon("nfc", "NFC", "系统限制，只在控制中心显示"),
         )
     }
 }

@@ -155,12 +155,6 @@ class MainActivity : ComponentActivity() {
         def
     }
 
-    private fun rdStr(key: String): String? = try {
-        Settings.Global.getString(contentResolver, key)
-    } catch (t: Throwable) {
-        null
-    }
-
     private fun wrInt(key: String, value: Int): String? = try {
         Settings.Global.putInt(contentResolver, key, value)
         if (Settings.Global.getInt(contentResolver, key, Int.MIN_VALUE) != value) {
@@ -217,9 +211,6 @@ class MainActivity : ComponentActivity() {
         var navJob by remember { mutableStateOf<Job?>(null) }
 
         var enabled by remember { mutableStateOf(rdInt(Config.KEY_ENABLED, 1) != 0) }
-        var pkgsText by remember {
-            mutableStateOf(rdStr(Config.KEY_PKGS)?.takeIf { it.isNotBlank() } ?: Config.DEFAULT_PKGS)
-        }
         var err by remember { mutableStateOf<String?>(null) }
         var granted by remember { mutableStateOf(hasGrant()) }
         var autoGranted by remember { mutableStateOf(false) }
@@ -231,7 +222,6 @@ class MainActivity : ComponentActivity() {
         var checkTick by remember { mutableIntStateOf(0) }
 
         LaunchedEffect(refreshTick.intValue) {
-            pkgsText = rdStr(Config.KEY_PKGS)?.takeIf { it.isNotBlank() } ?: Config.DEFAULT_PKGS
             granted = hasGrant()
             enabled = rdInt(Config.KEY_ENABLED, 1) != 0
         }
@@ -246,8 +236,6 @@ class MainActivity : ComponentActivity() {
                 "activation=$activation seen=$hookSeen hooks=$hookCount",
             )
         }
-
-        val selected = PkgRules.rememberSelected(pkgsText)
 
         fun apply(e: String?) {
             err = e
@@ -364,7 +352,6 @@ class MainActivity : ComponentActivity() {
                         enabled = enabled,
                         granted = granted,
                         err = err,
-                        selectedCount = selected.size,
                         blurEnabled = blurEnabled,
                         onEnabled = { v ->
                             enabled = v
@@ -434,7 +421,6 @@ class MainActivity : ComponentActivity() {
         enabled: Boolean,
         granted: Boolean,
         err: String?,
-        selectedCount: Int,
         blurEnabled: Boolean,
         onEnabled: (Boolean) -> Unit,
         onGrant: () -> Unit,
@@ -650,16 +636,23 @@ class MainActivity : ComponentActivity() {
                     ArrowPreference(
                         title = "小横条功能",
                         summary = when {
+                            !enabled -> "模块总开关已关闭，设置暂不生效"
                             !hookActive -> "模块未激活，设置暂不生效"
                             enabled -> "桌面已隐藏"
                             else -> "桌面未隐藏"
                         },
                         onClick = onOpenPillFeature,
+                        enabled = enabled,
                     )
                     ArrowPreference(
                         title = "状态栏图标功能",
-                        summary = if (hookActive) "控制状态栏图标的显示与隐藏" else "模块未激活，设置暂不生效",
+                        summary = when {
+                            !enabled -> "模块总开关已关闭，设置暂不生效"
+                            hookActive -> "控制状态栏图标的显示与隐藏"
+                            else -> "模块未激活，设置暂不生效"
+                        },
                         onClick = onOpenStatusBar,
+                        enabled = enabled,
                     )
                 }
             }
@@ -773,7 +766,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "v${BuildConfig.VERSION_NAME} · LSPosed 模块",
+                                text = "v${BuildConfig.VERSION_NAME} · 状态栏界面美化 · LSPosed 模块",
                                 style = MiuixTheme.textStyles.footnote1,
                                 color = cs.onSurfaceVariantSummary,
                             )

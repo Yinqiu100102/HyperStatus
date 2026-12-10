@@ -11,8 +11,8 @@ android {
         applicationId = "btm.m.hyperstatus"
         minSdk = 35
         targetSdk = 37
-        versionCode = 26
-        versionName = "0.1.0-rc04"
+        versionCode = 30
+        versionName = "0.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -82,4 +82,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+
+    // 只测纯逻辑（包名列表解析等），不依赖 Android framework
+    testImplementation("junit:junit:4.13.2")
 }

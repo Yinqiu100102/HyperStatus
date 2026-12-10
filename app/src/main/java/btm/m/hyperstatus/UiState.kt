@@ -3,10 +3,8 @@ package btm.m.hyperstatus
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.ImageBitmap
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 
 /**
@@ -26,10 +24,6 @@ class UiPrefs(ctx: Context) {
         get() = sp.getBoolean(K_FLOAT_NAV, false)
         set(v) = sp.edit().putBoolean(K_FLOAT_NAV, v).apply()
 
-    var liquidGlass: Boolean
-        get() = sp.getBoolean(K_GLASS, false)
-        set(v) = sp.edit().putBoolean(K_GLASS, v).apply()
-
     var blurEnabled: Boolean
         get() = sp.getBoolean(K_BLUR, true)
         set(v) = sp.edit().putBoolean(K_BLUR, v).apply()
@@ -37,7 +31,6 @@ class UiPrefs(ctx: Context) {
     companion object {
         private const val K_THEME = "theme_mode"
         private const val K_FLOAT_NAV = "floating_nav"
-        private const val K_GLASS = "liquid_glass"
         private const val K_BLUR = "blur_enabled"
 
         /** 主题三档（Monet 已移除） */
@@ -61,15 +54,7 @@ class UiPrefs(ctx: Context) {
     }
 }
 
-/** 列表项：应用名 + 包名 + 图标 + 是否系统应用 */
-data class AppEntry(
-    val label: String,
-    val pkg: String,
-    val icon: ImageBitmap?,
-    val isSystem: Boolean,
-)
-
-/** 跨 Activity 共享的包名工具 */
+/** 跨界面共享的包名列表解析（`hidepill_pkgs` 的格式：逗号或空格分隔） */
 object PkgRules {
     fun split(raw: String?): List<String> =
         (raw ?: "")

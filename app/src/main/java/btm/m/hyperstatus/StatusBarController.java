@@ -76,13 +76,21 @@ public final class StatusBarController {
     private static final Map<String, Method> ICON_METHOD = new HashMap<>();
     private static final Set<String> SEEN_SLOTS = new LinkedHashSet<>();
     private static final Set<String> HOOKED = new LinkedHashSet<>();
-    /** 扫描到的候选类（名 → 类） */
-    private static final Map<String, Class<?>> SCANNED = new LinkedHashMapCap();
+    /** 扫描到的候选类（名 → 类），最多留 24 条 */
+    private static final Map<String, Class<?>> SCANNED = new java.util.LinkedHashMap<>();
     private static final Set<String> PANEL_HOOKED = new LinkedHashSet<>();
     /** 已尝试过展开 hook 的类，避免重复扫描方法表 */
     private static final Set<String> EXP_TRIED = new LinkedHashSet<>();
     private static int sExpCalls;
     private static float sExpFraction = -1f;
+    /**
+     * ClassLoader 扫描挂在每次类加载的热路径上，不能一直开着：
+     * 小米屏蔽表一找到就关，找不到也给个时间上限。
+     */
+    private static final long SCAN_BUDGET_MS = 180_000L;
+    private static final long sScanStart = System.currentTimeMillis();
+    private static volatile boolean sScanClosed;
+    private static boolean sOffMainWarned;
 
     private static Object sController;
     private static Class<?> sMiuiUtils;
@@ -91,6 +99,12 @@ public final class StatusBarController {
     private static int sCcSize;
     private static String sLastDiag = "";
     private static final ThreadLocal<Boolean> REPLAY = new ThreadLocal<>();
+    /** 记录「哪些条目是我们自己写进屏蔽表的」，对账时只撤自己的，不碰 ROM 原有项 */
+    private static final Set<String> ADDED_RIGHT = new HashSet<>();
+    private static final Set<String> ADDED_CC = new HashSet<>();
+    /** 上次看到的「恢复默认」信号值 */
+    private static long sLastReset;
+    private static boolean sResetPending;
 
     private static final Runnable POLL = new Runnable() {
         @Override
@@ -142,6 +156,15 @@ public final class StatusBarController {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
+                        if (sScanClosed) return;
+                        // 小米屏蔽表找到后就不必再扫；找不到也给个时间上限，
+                        // 免得 SystemUI 的每一次类加载都过一遍我们的回调。
+                        if (sMiuiUtils != null
+                                || System.currentTimeMillis() - sScanStart > SCAN_BUDGET_MS) {
+                            sScanClosed = true;
+                            XLog.i("sb scan closed");
+                            return;
+                        }
                         Object r = param.getResult();
                         if (!(r instanceof Class)) return;
                         Class<?> c = (Class<?>) r;
@@ -267,28 +290,45 @@ public final class StatusBarController {
         XLog.i("sb no miui utils in candidates; waiting for scan");
     }
 
+    /** 撤掉所有由本模块写入的屏蔽项（恢复默认用） */
+    private static void purgeOwned(List<Object> right, List<Object> cc) {
+        for (String alias : new ArrayList<>(ADDED_RIGHT)) {
+            if (right.contains(alias)) right.remove(alias);
+        }
+        for (String alias : new ArrayList<>(ADDED_CC)) {
+            if (cc.contains(alias)) cc.remove(alias);
+        }
+        ADDED_RIGHT.clear();
+        ADDED_CC.clear();
+    }
+
     /** 把当前配置同步进小米的两张屏蔽表（可重复调用：增删对账） */
     private static void applyBlockList() {
         if (sMiuiUtils == null) return;
-        if (!sEnabled) {
-            // 功能总开关关闭：把受管 slot 全部从两张表里撤掉，图标恢复
-            List<Object> right = staticList(sMiuiUtils, "RIGHT_BLOCK_LIST");
-            List<Object> cc = staticList(sMiuiUtils, "CONTROL_CENTER_BLOCK_LIST");
-            if (right == null || cc == null) return;
-            for (String slot : Slots.MANAGED) {
-                for (String alias : aliasesOf(slot)) {
-                    right.remove(alias);
-                    cc.remove(alias);
-                }
-            }
-            sRightSize = right.size();
-            sCcSize = cc.size();
-            return;
+        // 这两张静态表由 SystemUI 主线程在渲染路径上遍历；本方法的所有调用点
+        // （POLL 与 hook 回调）都在主线程。要挪到后台线程，必须自己加锁。
+        if (!sOffMainWarned && Looper.myLooper() != Looper.getMainLooper()) {
+            sOffMainWarned = true;
+            XLog.i("sb applyBlockList ran off the main thread");
         }
         List<Object> right = staticList(sMiuiUtils, "RIGHT_BLOCK_LIST");
         List<Object> cc = staticList(sMiuiUtils, "CONTROL_CENTER_BLOCK_LIST");
         if (right == null || cc == null) {
             XLog.i("sb no BLOCK_LIST fields");
+            return;
+        }
+        if (sResetPending) {
+            sResetPending = false;
+            purgeOwned(right, cc);
+            sRightSize = right.size();
+            sCcSize = cc.size();
+            XLog.i("sb reset purged right=" + sRightSize + " cc=" + sCcSize);
+        }
+        if (!sEnabled) {
+            // 功能总开关关闭：只撤掉「我们自己加进去的」条目，ROM 原有的屏蔽项保持不动
+            purgeOwned(right, cc);
+            sRightSize = right.size();
+            sCcSize = cc.size();
             return;
         }
         boolean dirty = false;
@@ -297,19 +337,30 @@ public final class StatusBarController {
             for (String alias : aliasesOf(slot)) {
                 // 只有「被关闭的图标」才动：状态栏一定撤掉；
                 // 「仅在控制中心显示」= 控制中心那张表不加，于是控制中心里仍能看到。
-                boolean wantRight = hidden;
-                boolean wantCc = hidden && !sQsOnly;
-                if (wantRight && !right.contains(alias)) {
-                    right.add(alias);
-                    dirty = true;
-                } else if (!wantRight && right.contains(alias)) {
+                // NFC 例外：系统本来就不在状态栏画它（ROM 自己把它写在 RIGHT_BLOCK_LIST 里），
+                // 我们永远不碰状态栏那张表：加会多做一次，删会把系统的默认屏蔽删掉。
+                boolean nfc = "nfc".equals(family(slot));
+                boolean wantRight = hidden && !nfc;
+                boolean wantCc = hidden && (nfc || !sQsOnly);
+                // 只增删自己写进去的条目：ROM 原有的项（比如它自己把 nfc 放进右侧表）
+                // 不能动，否则「显示 NFC」反而会把它放进状态栏，变成全局显示。
+                if (wantRight) {
+                    if (!right.contains(alias)) {
+                        right.add(alias);
+                        ADDED_RIGHT.add(alias);
+                        dirty = true;
+                    }
+                } else if (ADDED_RIGHT.remove(alias) && right.contains(alias)) {
                     right.remove(alias);
                     dirty = true;
                 }
-                if (wantCc && !cc.contains(alias)) {
-                    cc.add(alias);
-                    dirty = true;
-                } else if (!wantCc && cc.contains(alias)) {
+                if (wantCc) {
+                    if (!cc.contains(alias)) {
+                        cc.add(alias);
+                        ADDED_CC.add(alias);
+                        dirty = true;
+                    }
+                } else if (ADDED_CC.remove(alias) && cc.contains(alias)) {
                     cc.remove(alias);
                     dirty = true;
                 }
@@ -522,6 +573,8 @@ public final class StatusBarController {
     private static boolean shouldShow(String slot) {
         if (!sEnabled) return true;
         if (!sHidden.contains(family(slot))) return true;
+        // NFC 由控制中心屏蔽表处理，动态通道这里放行，避免把控制中心里的图标也压掉
+        if ("nfc".equals(family(slot))) return true;
         return sQsOnly;
     }
 
@@ -610,7 +663,21 @@ public final class StatusBarController {
                     Config.KEY_SB_QS_ONLY, 0) != 0;
         } catch (Throwable ignored) {
         }
-        boolean changed = !hidden.equals(sHidden) || qsOnly != sQsOnly || enabled != sEnabled;
+        long reset = 0;
+        try {
+            reset = Settings.Global.getLong(sCtx.getContentResolver(), Config.KEY_SB_RESET, 0);
+        } catch (Throwable ignored) {
+        }
+        boolean resetChanged = reset != 0 && reset != sLastReset;
+        if (reset != sLastReset) sLastReset = reset;
+        if (resetChanged) {
+            // 恢复默认：清空本页配置，屏蔽表由 applyBlockList 里的 purgeOwned 撤掉
+            hidden.clear();
+            qsOnly = false;
+            sResetPending = true;
+        }
+        boolean changed = resetChanged
+                || !hidden.equals(sHidden) || qsOnly != sQsOnly || enabled != sEnabled;
         sHidden = hidden;
         sQsOnly = qsOnly;
         sEnabled = enabled;
@@ -679,13 +746,17 @@ public final class StatusBarController {
         sb.append(names.isEmpty() ? "-" : join(names, ","));
         sb.append("|cfg=").append(sHidden.isEmpty() ? "-" : join(sHidden, ","))
                 .append("/").append(sQsOnly ? 1 : 0);
-        sb.append("|exp=").append(sExpCalls).append("x").append(sQsExpanded ? 1 : 0)
-                .append(":").append((int) (sExpFraction * 100));
         sb.append("|api=").append(apiDump());
-        String diag = sb.toString();
+        // 只有结构性字段（miui/bl/ctl/hook/panel/scan/cfg/api）变化才写。
+        // exp 里的 sExpCalls 每次下拉动画都在变，若参与判定就变成每 800ms 写一次
+        // Settings.Global（SQLite 写入 + 全系统 observer 通知），代价不值得。
+        String structural = sb.toString();
+        if (structural.length() > 1000) structural = structural.substring(0, 1000);
+        if (structural.equals(sLastDiag)) return;
+        sLastDiag = structural;
+        String diag = structural + "|exp=" + sExpCalls + "x" + (sQsExpanded ? 1 : 0)
+                + ":" + (int) (sExpFraction * 100);
         if (diag.length() > 1100) diag = diag.substring(0, 1100);
-        if (diag.equals(sLastDiag)) return;
-        sLastDiag = diag;
         try {
             Settings.Global.putString(sCtx.getContentResolver(), Config.KEY_SB_DIAG, diag);
         } catch (Throwable t) {
@@ -711,20 +782,11 @@ public final class StatusBarController {
         return sb.toString();
     }
 
-    /** 简单的上限 Map：扫描结果最多留 24 条 */
-    private static final class LinkedHashMapCap extends java.util.LinkedHashMap<String, Class<?>> {
-        @Override
-        public Class<?> put(String key, Class<?> value) {
-            if (size() < 24) return super.put(key, value);
-            return value;
-        }
-    }
-
     public static final class Slots {
         public static final java.util.List<String> MANAGED = Arrays.asList(
                 "clock", "battery", "wifi", "mobile", "bluetooth", "alarm_clock",
                 "volume", "zen", "location", "nfc", "cast", "screen_record",
-                "headset", "airplane"
+                "headset", "airplane", "vpn"
         );
 
         private Slots() {

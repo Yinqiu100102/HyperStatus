@@ -1,7 +1,5 @@
 package btm.m.hyperstatus
 
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -22,14 +20,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 
 /**
- * 小横条功能：把原来的「行为」和「名单」合并成这一页。
+ * 小横条功能：开关 + 渐变时长。
+ *
+ * 生效范围（哪些包名隐藏横条）目前固定由 Settings.Global 的 hidepill_pkgs 决定，
+ * 这一页不提供名单编辑，所以不再读它。
  */
 class PillFeatureActivity : ComponentActivity() {
 
@@ -60,12 +60,6 @@ class PillFeatureActivity : ComponentActivity() {
         def
     }
 
-    private fun rdStr(key: String): String? = try {
-        Settings.Global.getString(contentResolver, key)
-    } catch (t: Throwable) {
-        null
-    }
-
     private fun wrInt(key: String, value: Int): String? = try {
         Settings.Global.putInt(contentResolver, key, value)
         if (Settings.Global.getInt(contentResolver, key, Int.MIN_VALUE) != value) {
@@ -74,10 +68,6 @@ class PillFeatureActivity : ComponentActivity() {
     } catch (t: Throwable) {
         "写入失败：${t.javaClass.simpleName}"
     }
-
-    private fun hasGrant(): Boolean =
-        checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") ==
-            PackageManager.PERMISSION_GRANTED
 
     @Composable
     private fun PillFeatureScreen() {
@@ -88,16 +78,10 @@ class PillFeatureActivity : ComponentActivity() {
             )
         }
         var err by remember { mutableStateOf<String?>(null) }
-        var pkgsText by remember {
-            mutableStateOf(rdStr(Config.KEY_PKGS)?.takeIf { it.isNotBlank() } ?: Config.DEFAULT_PKGS)
-        }
         // 模块没被注入时，这一页的开关同样不会生效，得说清楚
         var hookActive by remember { mutableStateOf<Boolean?>(null) }
 
-        val selected = PkgRules.rememberSelected(pkgsText)
-
         LaunchedEffect(resumeTick.intValue) {
-            pkgsText = rdStr(Config.KEY_PKGS)?.takeIf { it.isNotBlank() } ?: Config.DEFAULT_PKGS
             hookActive = withContext(Dispatchers.IO) {
                 HookStatus.probe(this@PillFeatureActivity, 1200L) == HookStatus.ACTIVE
             }
@@ -143,21 +127,23 @@ class PillFeatureActivity : ComponentActivity() {
                             else -> "横条始终显示"
                         },
                     )
-                    SliderPreference(
-                        value = fade.toFloat(),
-                        onValueChange = { fade = it.toInt().coerceIn(0, Config.MAX_FADE) },
-                        onValueChangeFinished = { err = wrInt(Config.KEY_FADE, fade) },
-                        title = "透明度渐变时长",
-                        enabled = detailEnabled,
-                        summary = when {
-                            !active -> "模块未激活，设置不可用"
-                            !enabled -> "桌面隐藏小横条关闭时不生效"
-                            fade == 0 -> "关闭（立即切换）"
-                            else -> "淡入淡出 ${fade}ms"
-                        },
-                        valueText = "$fade ms",
-                        valueRange = 0f..Config.MAX_FADE.toFloat(),
-                    )
+                    // 总开关关掉后，子选项直接收起，而不是留一条灰着的滑块
+                    if (enabled) {
+                        SliderPreference(
+                            value = fade.toFloat(),
+                            onValueChange = { fade = it.toInt().coerceIn(0, Config.MAX_FADE) },
+                            onValueChangeFinished = { err = wrInt(Config.KEY_FADE, fade) },
+                            title = "透明度渐变时长",
+                            enabled = detailEnabled,
+                            summary = when {
+                                !active -> "模块未激活，设置不可用"
+                                fade == 0 -> "关闭（立即切换）"
+                                else -> "淡入淡出 ${fade}ms"
+                            },
+                            valueText = "$fade ms",
+                            valueRange = 0f..Config.MAX_FADE.toFloat(),
+                        )
+                    }
                     if (err != null) {
                         top.yukonga.miuix.kmp.basic.BasicComponent(
                             title = "提示",

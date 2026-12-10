@@ -1,4 +1,4 @@
-# 一键发布：创建 GitHub 仓库 -> 推送代码 -> 建 Release -> 上传 APK
+﻿# 一键发布：创建 GitHub 仓库 -> 推送代码 -> 建 Release -> 上传 APK
 #
 # 用法：
 #   .\tools\publish.ps1 -Token ghp_xxxxxxxxxxxx
@@ -10,7 +10,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Token,
     [string]$Repo = "HyperStatus",
-    [string]$Description = "LSPosed module: hide the gesture pill on launcher, restore it in apps",
+    [string]$Description = "LSPosed module: status bar beautification - hide status bar icons and the launcher gesture pill",
     [string]$Tag = "",
     [string]$Apk = "",
     [switch]$Private
@@ -117,7 +117,7 @@ try {
         tag_name         = $Tag
         target_commitish = "main"
         name             = "HyperStatus $version"
-        body             = "## HyperStatus $version`n`n桌面隐藏手势小横条的 LSPosed 模块。`n`n### 安装`n1. 安装 APK`n2. LSPosed 启用模块，作用域勾选「系统界面」`n3. 重启系统界面`n`n包名 ``btm.m.hyperstatus``，签名与旧版一致可覆盖升级。"
+        body             = "## HyperStatus $version`n`n状态栏界面美化的 LSPosed 模块：隐藏状态栏图标，并隐藏桌面手势小横条。`n`n### 安装`n1. 安装 APK`n2. LSPosed 启用模块，作用域勾选「系统界面」`n3. 重启系统界面`n`n包名 ``btm.m.hyperstatus``，签名与旧版一致可覆盖升级。"
         draft            = $false
         prerelease       = ($version -match 'rc|beta|alpha')
     }

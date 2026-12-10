@@ -2,16 +2,9 @@ package btm.m.hyperstatus.ui.util
 
 import android.os.Build
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.captionBar
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -146,38 +139,3 @@ fun Modifier.pageScrollModifiers(
             Modifier
         }
     )
-
-@Composable
-fun pageContentPadding(
-    innerPadding: PaddingValues,
-    outerPadding: PaddingValues,
-    isWideScreen: Boolean,
-    extraTop: Dp = 0.dp,
-    extraStart: Dp = 0.dp,
-    extraEnd: Dp = 0.dp,
-    extraBottom: Dp = 0.dp,
-): PaddingValues {
-    val topPadding = innerPadding.calculateTopPadding() + extraTop
-    val bottomPadding = if (isWideScreen) {
-        outerPadding.calculateBottomPadding() + extraBottom +
-            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
-            WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
-    } else {
-        outerPadding.calculateBottomPadding() + extraBottom
-    }
-    return remember(topPadding, bottomPadding, extraStart, extraEnd) {
-        PaddingValues(
-            top = topPadding,
-            start = extraStart,
-            end = extraEnd,
-            bottom = bottomPadding,
-        )
-    }
-}
-
-/** 半透明玻璃的混合色令牌（来自参考项目） */
-object ColorBlendToken {
-    val Pured_Regular_Light = listOf(
-        BlendColorEntry(Color(0x340034F9)),
-    )
-}

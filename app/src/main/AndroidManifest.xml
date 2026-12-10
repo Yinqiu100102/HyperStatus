@@ -42,7 +42,7 @@
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="桌面隐藏底部手势条，进入应用自动恢复显示" />
+            android:value="状态栏界面美化：隐藏状态栏图标与桌面手势小横条" />
         <meta-data
             android:name="xposedminversion"
             android:value="93" />

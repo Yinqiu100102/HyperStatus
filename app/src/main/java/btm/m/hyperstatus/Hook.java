@@ -15,9 +15,14 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * LSPosed 閸忋儱褰涢妴鍌欑稊閻劌鐓欓崣顏堟付鐟?com.android.systemui閵? *
- * 閸忔娊鏁悙鐧哥窗
- *  - 鐏忓繑铆閺?= NavigationHandle閿涘湚yperOS 閸?onDraw 闁插瞼鏁?drawRoundRect 閻紮绱氶敍? *    QuickswitchOrientedNavHandle 缂佈勫鐎瑰啫鑻熼柌宥呭晸 onDraw閿涘奔琚辨稉顏堝厴鐟曚焦瀚ら妴? *  - 濡楀矂娼?鎼存梻鏁ら崚鍥ㄥ床閺冩湹绗夐弰顖溾€栭崚鍥风礉閼板本妲搁幎濠勬暰缁楁棃顤侀懝鑼畱 alpha 娴?1 鏉╃偟鐢荤紓鈺佸煂 0閿涘牊鍨ㄩ崣宥呮倻閿涘绱? *    濮ｅ繐鎶?invalidate 闁插秶绮敍灞借埌閹存劙鈧繑妲戞惔锔界瑤閸欐ǜ鈧? */
+ * LSPosed 模块入口，只处理 com.android.systemui。
+ *
+ * 两件事：
+ *  - 手势小横条：NavigationHandle 在 HyperOS 上用 onDraw 里的 drawRoundRect 画那颗胶囊，
+ *    QuickswitchOrientedNavHandle 是它的变体，同样有 onDraw；控住 mPaint 的 alpha 就等于控住透明度。
+ *  - 淡入淡出：用一个 ValueAnimator 把 alpha 从 1 连续变到 0（或反过来），
+ *    每帧 invalidate 让 onDraw 重画，形成真正的渐变。
+ */
 public class Hook implements IXposedHookLoadPackage {
 
     private static final String PKG_SYSTEMUI = "com.android.systemui";
@@ -77,9 +82,13 @@ public class Hook implements IXposedHookLoadPackage {
     }
 
     /**
-     * 閹跺﹤鐨Ο顏呮蒋閻㈣崵鐟惃鍕偓蹇旀鎼达箒顔曢幋?a閵?     *
-     * NavigationHandle 閻?mPaint閿涘潐rawRoundRect 閻ㄥ嫬鏁稉鈧悽鑽ょ應閿涘鏁鹃柇锝夘暭閼宠泛娉妴?     * 閸欘亞缂夐弨楣冾杹閼?alpha 娴兼碍濡搁妴灞藉磹闁繑妲戦惂鐣屼紗閵嗗秴褰夐幋鎰┾偓灞藉磹闁繑妲戞鎴欌偓宥忕礉
-     * 閹碘偓娴犮儴绻栭柌灞炬暭 Paint 閼奉亣闊╅惃?alpha閿涘牊鏆ｉ弨顖滄暰缁楁梻娈戞稉宥夆偓蹇旀鎼达讣绱氶敍?     * 妫版粏澹?RGB 閸滃苯鐣犻懛顏勭敨閻?alpha 闁垝绗夐崝銊ｂ偓?     */
+     * 直接改 NavigationHandle 的 mPaint 透明度（a）。
+     *
+     * NavigationHandle 用 mPaint 画 drawRoundRect 的圆角矩形，改它的 alpha 即可。
+     * 但这里不能每次都从当前值开始乘——已经淡出过的 paint 再乘一次会越乘越小，
+     * 所以要记住每个 View 的原始 Paint alpha，永远以基准值乘 a。
+     * 好处是只改 alpha，RGB 颜色不动。
+     */
     private static void applyPaintAlpha(View v, float a) {
         try {
             android.graphics.Paint p = (android.graphics.Paint)
@@ -105,7 +114,7 @@ public class Hook implements IXposedHookLoadPackage {
         }
     }
 
-    /** 鐎瑰苯鍙忛弰鍓с仛閺冭埖濡搁悽鑽ょ應閹垹顦查崢鐔哥壉 */
+    /** 恢复到原始透明度（功能关闭或需要完全显示时） */
     private static void restorePaint(View v) {
         try {
             Integer base = sBasePaintAlpha.get(v);
@@ -121,7 +130,9 @@ public class Hook implements IXposedHookLoadPackage {
             new java.util.WeakHashMap<>();
 
     /**
-     * 韫囶偉鐭惧鍕剁窗SystemUI 閼奉亜绻佸▔銊ュ斀娴?TaskStackListener閿?     * 娴犺濮熼崚鍥у煂閸撳秴褰撮弮鎯板厴缁斿鍩㈤幏鍨煂 topActivity閿涘苯鍨忓宀勬桨/閸掑洤绨查悽銊╂祩瀵ゆ儼绻滈妴?     */
+     * 顶层应用变化：SystemUI 里的 TaskStackChangeListener，
+     * 每次有任务切到前台就回调，比轮询快，用它拿 topActivity 判断桌面/应用。
+     */
     private void hookTaskStackListener(XC_LoadPackage.LoadPackageParam lpparam) {
         try {
             XposedHelpers.findAndHookMethod(CLS_TASK_LISTENER, lpparam.classLoader,
@@ -144,7 +155,7 @@ public class Hook implements IXposedHookLoadPackage {
         }
     }
 
-    /** 閹?SystemUI 閻?Context 娴溿倗绮伴幒褍鍩楅崳顭掔礄鐠?Settings.Global 娑撳骸褰囨い璺虹湴娴犺濮熼敍?*/
+    /** 拿到 SystemUI 的 Context 后启动各控制器（配置读 Settings.Global） */
     private void hookContextForConfig(XC_LoadPackage.LoadPackageParam lpparam) {
         try {
             XposedHelpers.findAndHookMethod("android.app.Application", lpparam.classLoader,

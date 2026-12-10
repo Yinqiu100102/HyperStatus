@@ -11,6 +11,8 @@ public final class Config {
     public static final String KEY_SB_HIDDEN = "hidepill_sb_hidden";
     /** 1 = 状态栏图标只在控制中心（下拉）里显示，收起时全部隐藏 */
     public static final String KEY_SB_QS_ONLY = "hidepill_sb_qs_only";
+    /** 恢复默认信号：值变化时 SystemUI 侧撤掉本模块写入的全部屏蔽项 */
+    public static final String KEY_SB_RESET = "hidepill_sb_reset";
 
     /** SystemUI 侧写入的自检信息（状态栏功能诊断用） */
     public static final String KEY_SB_DIAG = "hidepill_sb_diag";

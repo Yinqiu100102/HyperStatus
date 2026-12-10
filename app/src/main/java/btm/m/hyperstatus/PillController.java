@@ -41,6 +41,8 @@ public final class PillController {
     private static boolean sStarted;
     private static boolean sHide;
     private static String sTopPkg = "";
+    /** 配置变过、但顶层包没变时，apply() 仍需要重算一次（否则开关看起来不生效） */
+    private static boolean sCfgDirty;
 
     /** 当前横条透明度：1=完全显示，0=完全隐藏 */
     private static volatile float sAlpha = 1f;
@@ -152,6 +154,10 @@ public final class PillController {
     private static void tick() {
         loadConfig(false);
         if (!sCfgEnabled) {
+            // 关闭功能时的目标状态就是「完全显示」：顺手把状态机复位。
+            // 不复位的话，重新打开总开关后 hide 仍是 true，apply() 会认为状态没变、
+            // 不触发动画，横条就一直留在屏幕上，直到用户切一次应用才恢复。
+            sHide = false;
             if (sAlpha < 1f) animateAlpha(1f);
             return;
         }
@@ -161,7 +167,11 @@ public final class PillController {
     }
 
     private static void apply(String pkg, String from) {
-        if (pkg.equals(sTopPkg)) return;
+        // 顶层包没变、配置也没变才算「真的不用重算」；
+        // 只看包名的话，在桌面改开关/改白名单都不会即时生效。
+        boolean dirty = sCfgDirty;
+        sCfgDirty = false;
+        if (pkg.equals(sTopPkg) && !dirty) return;
         sTopPkg = pkg;
         boolean hide;
         synchronized (HOME) {
@@ -234,19 +244,24 @@ public final class PillController {
         long now = System.currentTimeMillis();
         if (!force && now - sCfgStamp < CFG_TTL_MS) return;
         sCfgStamp = now;
+
+        boolean enabled;
         try {
-            sCfgEnabled = Settings.Global.getInt(sCtx.getContentResolver(),
+            enabled = Settings.Global.getInt(sCtx.getContentResolver(),
                     Config.KEY_ENABLED, 1) != 0;
         } catch (Throwable t) {
-            sCfgEnabled = true;
+            enabled = true;
         }
+
+        int fade;
         try {
             int ms = Settings.Global.getInt(sCtx.getContentResolver(),
                     Config.KEY_FADE, Config.DEFAULT_FADE);
-            sFadeMs = Math.max(0, Math.min(ms, Config.MAX_FADE));
+            fade = Math.max(0, Math.min(ms, Config.MAX_FADE));
         } catch (Throwable t) {
-            sFadeMs = Config.DEFAULT_FADE;
+            fade = Config.DEFAULT_FADE;
         }
+
         Set<String> pkgs = new HashSet<>();
         try {
             String raw = Settings.Global.getString(sCtx.getContentResolver(), Config.KEY_PKGS);
@@ -259,10 +274,19 @@ public final class PillController {
             pkgs.add(Config.DEFAULT_PKGS);
         }
         if (pkgs.isEmpty()) pkgs.add(Config.DEFAULT_PKGS);
+
+        boolean changed = enabled != sCfgEnabled || fade != sFadeMs;
         synchronized (HOME) {
-            HOME.clear();
-            HOME.addAll(pkgs);
+            if (!HOME.equals(pkgs)) {
+                HOME.clear();
+                HOME.addAll(pkgs);
+                changed = true;
+            }
         }
+        sCfgEnabled = enabled;
+        sFadeMs = fade;
+        // 配置变更要标记一次 dirty：这样即使顶层包没变，apply() 也会重算 hide 状态
+        if (changed) sCfgDirty = true;
     }
 
     /** 优先走 SystemUI 自带的 ActivityManagerWrapper（它有 REAL_GET_TASKS 权限） */

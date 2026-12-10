@@ -60,7 +60,8 @@ def main():
     ap.add_argument("--private", action="store_true")
     ap.add_argument(
         "--description",
-        default="LSPosed module: hide the gesture pill on launcher, restore it in apps",
+        default="LSPosed module: status bar beautification — hide status bar icons "
+                "and the launcher gesture pill",
     )
     args = ap.parse_args()
 
@@ -157,7 +158,7 @@ def main():
     release_body = "\n".join([
         "## HyperStatus " + version,
         "",
-        "桌面隐藏手势小横条的 LSPosed 模块。",
+        "状态栏界面美化的 LSPosed 模块：隐藏状态栏图标，并隐藏桌面手势小横条。",
         "",
         "### 安装",
         "1. 安装 APK",

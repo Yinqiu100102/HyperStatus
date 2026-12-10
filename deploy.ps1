@@ -1,4 +1,4 @@
-# 安装 HyperStatus 并授权，然后重启系统界面
+﻿# 安装 HyperStatus 并授权，然后重启系统界面
 #
 # 用法：
 #   .\deploy.ps1                      # 用 build/ 下最新 APK
