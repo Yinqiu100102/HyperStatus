@@ -35,10 +35,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.ui.text.font.FontWeight
@@ -399,6 +402,11 @@ class MainActivity : ComponentActivity() {
                                 Intent(this@MainActivity, PillFeatureActivity::class.java)
                             )
                         },
+                        onOpenStatusBar = {
+                            startActivity(
+                                Intent(this@MainActivity, StatusBarActivity::class.java)
+                            )
+                        },
                     )
 
                     2 -> ThemePage(
@@ -438,7 +446,12 @@ class MainActivity : ComponentActivity() {
             item {
                 val dark = isInDarkTheme()
                 val active = activation == Activation.Active
+                // 未激活（含没有写设置权限、无法确认的情况）统一用红色告警卡片
+                val failed = activation == Activation.Inactive ||
+                    activation == Activation.NoPermission
                 val cardColor = when {
+                    failed && !dark -> Color(0xFFFBE1E1)
+                    failed && dark -> Color(0xFF3A1818)
                     active && !dark -> Color(0xFFDEFAE4)
                     active && dark -> Color(0xFF0D2B1F)
                     !dark -> Color(0xFFF0F1F2)
@@ -446,8 +459,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val accent = when (activation) {
                     Activation.Active -> Color(0xFF3ACA68)
-                    Activation.Checking -> Color(0xFFB4BAC1)
-                    else -> Color(0xFF9AA0A6)
+                    Activation.Inactive, Activation.NoPermission -> Color(0xFFE5484D)
+                    else -> Color(0xFFB4BAC1)
                 }
                 val titleColor = if (dark) Color.White else Color(0xFF111111)
                 val bodyColor = if (dark) {
@@ -494,7 +507,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                text = "版本：0.1.0-rc02",
+                                text = "版本：${BuildConfig.VERSION_NAME}",
                                 style = MiuixTheme.textStyles.body2,
                                 color = bodyColor,
                             )
@@ -517,16 +530,51 @@ class MainActivity : ComponentActivity() {
                                 drawCircle(color = accent, style = Stroke(width = 10.dp.toPx()))
                                 val w = size.width
                                 val h = size.height
-                                val path = Path().apply {
-                                    moveTo(w * 0.30f, h * 0.52f)
-                                    lineTo(w * 0.44f, h * 0.66f)
-                                    lineTo(w * 0.71f, h * 0.37f)
+                                if (failed) {
+                                    // 未激活：圆圈里画叉，替代对勾
+                                    drawLine(
+                                        color = accent,
+                                        start = Offset(w * 0.38f, h * 0.38f),
+                                        end = Offset(w * 0.62f, h * 0.62f),
+                                        strokeWidth = 9.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                    )
+                                    drawLine(
+                                        color = accent,
+                                        start = Offset(w * 0.62f, h * 0.38f),
+                                        end = Offset(w * 0.38f, h * 0.62f),
+                                        strokeWidth = 9.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                    )
+                                } else {
+                                    // 只把对勾底部折角磨圆：两条边保持直线，拐点用一小段圆弧过渡（两侧对称）
+                                    val rho = w * 0.035f
+                                    val path = Path().apply {
+                                        moveTo(w * 0.30f, h * 0.52f)
+                                        lineTo(w * 0.4144f, h * 0.6344f)
+                                        arcTo(
+                                            rect = Rect(
+                                                left = w * 0.4391f - rho,
+                                                top = h * 0.6096f - rho,
+                                                right = w * 0.4391f + rho,
+                                                bottom = h * 0.6096f + rho,
+                                            ),
+                                            startAngleDegrees = 134.97f,
+                                            sweepAngleDegrees = -91.97f,
+                                            forceMoveTo = false,
+                                        )
+                                        lineTo(w * 0.71f, h * 0.37f)
+                                    }
+                                    drawPath(
+                                        path = path,
+                                        color = accent,
+                                        style = Stroke(
+                                            width = 9.dp.toPx(),
+                                            cap = StrokeCap.Round,
+                                            join = StrokeJoin.Round,
+                                        ),
+                                    )
                                 }
-                                drawPath(
-                                    path = path,
-                                    color = accent,
-                                    style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round),
-                                )
                             }
                         }
                     }
@@ -536,15 +584,17 @@ class MainActivity : ComponentActivity() {
             item { SmallTitle(text = "状态") }
             item {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
+                    val moduleActive = activation == Activation.Active
                     SwitchPreference(
                         checked = enabled,
                         onCheckedChange = onEnabled,
                         title = "启用模块",
+                        // 模块没被注入时开关点不动，避免「看起来开了其实没生效」
+                        enabled = moduleActive,
                         summary = when {
+                            !moduleActive -> "模块未激活，开关不可用"
                             !enabled -> "已关闭"
-                            activation == Activation.Active -> "已开启，正在生效"
-                            activation == Activation.NoPermission -> "已开启（无法确认是否生效）"
-                            else -> "已开启（模块未激活，暂不生效）"
+                            else -> "已开启，正在生效"
                         },
                     )
                     if (!granted) {
@@ -591,6 +641,7 @@ class MainActivity : ComponentActivity() {
         hookActive: Boolean,
         blurEnabled: Boolean,
         onOpenPillFeature: () -> Unit,
+        onOpenStatusBar: () -> Unit,
     ) {
         PageScaffold(title = "功能", isBlurEnabled = blurEnabled) {
             item { SmallTitle(text = "模块功能") }
@@ -604,6 +655,11 @@ class MainActivity : ComponentActivity() {
                             else -> "桌面未隐藏"
                         },
                         onClick = onOpenPillFeature,
+                    )
+                    ArrowPreference(
+                        title = "状态栏图标功能",
+                        summary = if (hookActive) "控制状态栏图标的显示与隐藏" else "模块未激活，设置暂不生效",
+                        onClick = onOpenStatusBar,
                     )
                 }
             }
@@ -717,7 +773,7 @@ class MainActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "v0.1.0-rc02 · LSPosed 模块",
+                                text = "v${BuildConfig.VERSION_NAME} · LSPosed 模块",
                                 style = MiuixTheme.textStyles.footnote1,
                                 color = cs.onSurfaceVariantSummary,
                             )
@@ -729,7 +785,7 @@ class MainActivity : ComponentActivity() {
             item { SmallTitle(text = "模块") }
             item {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
-                    AboutRow("版本", "0.1.0-rc02")
+                    AboutRow("版本", BuildConfig.VERSION_NAME)
                     AboutRow("界面框架", "Miuix 0.9.5-rc05")
                     AboutRow("作用域", "com.android.systemui")
                 }

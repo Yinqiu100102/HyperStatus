@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -133,7 +134,9 @@ fun PageScaffold(
                     }
                 ),
         ) {
-            val bottom = innerPadding.calculateBottomPadding() + extraBottomPadding
+            // 底部额外留 150px 可滑动空间，避免内容贴到底
+            val bottomSpace = with(LocalDensity.current) { 150.toDp() }
+            val bottom = innerPadding.calculateBottomPadding() + extraBottomPadding + bottomSpace
             if (pinned == null) {
                 PageList(
                     state = listState,

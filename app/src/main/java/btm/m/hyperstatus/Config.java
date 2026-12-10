@@ -5,7 +5,19 @@ public final class Config {
     public static final String KEY_PKGS = "hidepill_pkgs";
     /** 淡入淡出时长，毫秒；0 = 立即切换 */
     public static final String KEY_FADE = "hidepill_fade_ms";
+    /** 状态栏图标隐藏功能总开关，1 = 启用 */
+    public static final String KEY_SB_ENABLED = "hidepill_sb_enabled";
+    /** 状态栏里被完全隐藏的图标，逗号分隔的 slot 名，如 wifi,mobile */
+    public static final String KEY_SB_HIDDEN = "hidepill_sb_hidden";
+    /** 1 = 状态栏图标只在控制中心（下拉）里显示，收起时全部隐藏 */
+    public static final String KEY_SB_QS_ONLY = "hidepill_sb_qs_only";
+
+    /** SystemUI 侧写入的自检信息（状态栏功能诊断用） */
+    public static final String KEY_SB_DIAG = "hidepill_sb_diag";
     public static final String DEFAULT_PKGS = "com.miui.home";
+
+    public static final int DEFAULT_FADE = 300;
+    public static final int MAX_FADE = 600;
 
     private Config() {
     }
