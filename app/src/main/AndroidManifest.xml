@@ -24,6 +24,13 @@
         </activity>
 
         <activity
+            android:name=".StatusBarActivity"
+            android:exported="false"
+            android:label="状态栏图标功能"
+            android:theme="@style/AppTheme"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <activity
             android:name=".PillFeatureActivity"
             android:exported="false"
             android:label="小横条功能"

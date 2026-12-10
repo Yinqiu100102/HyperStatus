@@ -23,7 +23,7 @@ class UiPrefs(ctx: Context) {
         set(v) = sp.edit().putInt(K_THEME, v).apply()
 
     var floatingNav: Boolean
-        get() = sp.getBoolean(K_FLOAT_NAV, true)
+        get() = sp.getBoolean(K_FLOAT_NAV, false)
         set(v) = sp.edit().putBoolean(K_FLOAT_NAV, v).apply()
 
     var liquidGlass: Boolean

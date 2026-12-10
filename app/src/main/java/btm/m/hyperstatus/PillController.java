@@ -47,7 +47,7 @@ public final class PillController {
     private static ValueAnimator sAnim;
 
     private static volatile boolean sCfgEnabled = true;
-    private static volatile int sFadeMs = 220;
+    private static volatile int sFadeMs = Config.DEFAULT_FADE;
     private static final Set<String> HOME = new HashSet<>();
     private static long sCfgStamp;
 
@@ -241,10 +241,11 @@ public final class PillController {
             sCfgEnabled = true;
         }
         try {
-            int ms = Settings.Global.getInt(sCtx.getContentResolver(), Config.KEY_FADE, 220);
-            sFadeMs = Math.max(0, Math.min(ms, 1000));
+            int ms = Settings.Global.getInt(sCtx.getContentResolver(),
+                    Config.KEY_FADE, Config.DEFAULT_FADE);
+            sFadeMs = Math.max(0, Math.min(ms, Config.MAX_FADE));
         } catch (Throwable t) {
-            sFadeMs = 220;
+            sFadeMs = Config.DEFAULT_FADE;
         }
         Set<String> pkgs = new HashSet<>();
         try {

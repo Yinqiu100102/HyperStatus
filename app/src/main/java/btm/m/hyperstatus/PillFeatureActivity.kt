@@ -82,7 +82,11 @@ class PillFeatureActivity : ComponentActivity() {
     @Composable
     private fun PillFeatureScreen() {
         var enabled by remember { mutableStateOf(rdInt(Config.KEY_ENABLED, 1) != 0) }
-        var fade by remember { mutableIntStateOf(rdInt(Config.KEY_FADE, 220).coerceIn(0, 600)) }
+        var fade by remember {
+            mutableIntStateOf(
+                rdInt(Config.KEY_FADE, Config.DEFAULT_FADE).coerceIn(0, Config.MAX_FADE),
+            )
+        }
         var err by remember { mutableStateOf<String?>(null) }
         var pkgsText by remember {
             mutableStateOf(rdStr(Config.KEY_PKGS)?.takeIf { it.isNotBlank() } ?: Config.DEFAULT_PKGS)
@@ -121,6 +125,9 @@ class PillFeatureActivity : ComponentActivity() {
 
             item { SmallTitle(text = "行为") }
             item {
+                val active = hookActive == true
+                // 功能总开关关掉后，渐变时长也没有意义，一并置灰
+                val detailEnabled = active && enabled
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
                     SwitchPreference(
                         checked = enabled,
@@ -129,16 +136,27 @@ class PillFeatureActivity : ComponentActivity() {
                             err = wrInt(Config.KEY_ENABLED, if (v) 1 else 0)
                         },
                         title = "桌面隐藏小横条",
-                        summary = if (enabled) "桌面横条已隐藏" else "横条始终显示",
+                        enabled = active,
+                        summary = when {
+                            !active -> "模块未激活，开关不可用"
+                            enabled -> "桌面横条已隐藏"
+                            else -> "横条始终显示"
+                        },
                     )
                     SliderPreference(
                         value = fade.toFloat(),
-                        onValueChange = { fade = it.toInt().coerceIn(0, 600) },
+                        onValueChange = { fade = it.toInt().coerceIn(0, Config.MAX_FADE) },
                         onValueChangeFinished = { err = wrInt(Config.KEY_FADE, fade) },
                         title = "透明度渐变时长",
-                        summary = if (fade == 0) "关闭（立即切换）" else "淡入淡出 ${fade}ms",
+                        enabled = detailEnabled,
+                        summary = when {
+                            !active -> "模块未激活，设置不可用"
+                            !enabled -> "桌面隐藏小横条关闭时不生效"
+                            fade == 0 -> "关闭（立即切换）"
+                            else -> "淡入淡出 ${fade}ms"
+                        },
                         valueText = "$fade ms",
-                        valueRange = 0f..600f,
+                        valueRange = 0f..Config.MAX_FADE.toFloat(),
                     )
                     if (err != null) {
                         top.yukonga.miuix.kmp.basic.BasicComponent(
