@@ -232,11 +232,13 @@ class AnimFollowActivity : ComponentActivity() {
                         .padding(bottom = 12.dp)
                 ) {
                     BasicComponent(
-                        title = "动画跟随自检（模块 ${BuildConfig.VERSION_NAME}）",
-                        summary = diag ?: "还没有收到 SystemUI 上报（重启系统界面后生效）",
+                        title = "SystemUI 侧 canvas 方案（已删除）",
+                        summary = "0.4.1 已把 canvas 那套自驱删干净：4.0 的状态栏不参与那段动画，"
+                            + "改它自己的绘制只会和 system_server 侧打架，就是之前「瞎动」的原因。"
+                            + "现在只保留下面这一条 leash 方案。",
                     )
                     BasicComponent(
-                        title = "系统服务探测（WindowManager 侧）",
+                        title = "系统服务跟随（模块 ${BuildConfig.VERSION_NAME}）",
                         summary = leashDiag
                             ?: "还没有收到系统服务上报：要在 LSPosed 里把作用域加上「系统服务 / android」，"
                             + "然后重启手机（system_server 只能重启才注入）",

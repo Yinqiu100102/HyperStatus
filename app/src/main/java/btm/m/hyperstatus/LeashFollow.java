@@ -65,11 +65,19 @@ public final class LeashFollow {
 
     private static volatile boolean sRunning;
     private static volatile long sStartAt;
+    private static volatile long sLastStart;
     private static volatile int sStarted;
     private static volatile int sApplied;
     private static volatile int sRestored;
+    private static volatile int sSkipped;
     private static volatile String sLastErr = "-";
     private static volatile boolean sHooked;
+    private static final java.util.Map<Integer, Integer> TYPES = new java.util.HashMap<>();
+
+    /** 只跟这几种转场走：OPEN / CLOSE / TO_OPEN / TO_CLOSE（AOSP 常量 1~4） */
+    private static final int[] ALLOWED_TYPES = {1, 2, 3, 4};
+    /** 两次跟随之间至少隔这么久，避免通知栏、锁屏等连续转场把状态栏抖成筛子 */
+    private static final long DEBOUNCE_MS = 700L;
 
     private static final Runnable TICK = new Runnable() {
         @Override
@@ -133,7 +141,7 @@ public final class LeashFollow {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
-                        if (start) onTransitionStart();
+                        if (start) onTransitionStart(param.thisObject);
                         else onTransitionEnd(method);
                     } catch (Throwable t) {
                         XLog.e("leash transition cb", t);
@@ -144,14 +152,61 @@ public final class LeashFollow {
         }
     }
 
-    private static void onTransitionStart() {
+    /**
+     * 转场开始。这里必须过滤，否则 77 次转场全触发（下拉通知、最近任务、锁屏都算），
+     * 状态栏就会一直抖。
+     */
+    private static void onTransitionStart(Object transition) {
         if (!enabled()) {
-            // 功能关着：只要之前动过就复原，保证不留残余
             if (sRunning) restore("disabled");
             return;
         }
+        int type = typeOf(transition);
+        recordType(type);
+        if (type > 0 && !allowed(type)) {
+            sSkipped++;
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - sLastStart < DEBOUNCE_MS) {
+            sSkipped++;
+            return;
+        }
         if (!refreshSurface()) return;
+        sLastStart = now;
         startAnim();
+    }
+
+    private static boolean allowed(int type) {
+        for (int t : ALLOWED_TYPES) {
+            if (t == type) return true;
+        }
+        return false;
+    }
+
+    /** Transition 的类型：getType()/getTransitType()/mType 都试一遍 */
+    private static int typeOf(Object t) {
+        if (t == null) return -1;
+        for (String m : new String[]{"getType", "getTransitType", "getTransitionType"}) {
+            try {
+                Method mm = t.getClass().getMethod(m);
+                Object r = mm.invoke(t);
+                if (r instanceof Integer) return (Integer) r;
+            } catch (Throwable ignored) {
+            }
+        }
+        for (String f : new String[]{"mType", "mTransitType", "mTransitionType"}) {
+            Object v = LeashProbe.fieldOf(t, f);
+            if (v instanceof Integer) return (Integer) v;
+        }
+        return -1;
+    }
+
+    private static void recordType(int type) {
+        synchronized (TYPES) {
+            Integer c = TYPES.get(type);
+            TYPES.put(type, c == null ? 1 : c + 1);
+        }
     }
 
     private static void onTransitionEnd(String why) {
@@ -191,8 +246,8 @@ public final class LeashFollow {
         // 打开：从卡片大小长回满尺寸；这里用「从 0.9 长到 1」的收口曲线，强度由 scale/move 控制
         float scalePct = readInt(Config.KEY_AF_SCALE, Config.DEFAULT_AF_SCALE) / 100f;
         float movePct = readInt(Config.KEY_AF_MOVE, Config.DEFAULT_AF_MOVE) / 100f;
-        float s = 1f - (1f - eased) * 0.18f * scalePct;
-        float alpha = readInt(Config.KEY_AF_ALPHA, 1) != 0 ? (0.72f + 0.28f * eased) : 1f;
+        float s = 1f - (1f - eased) * 0.10f * scalePct;
+        float alpha = readInt(Config.KEY_AF_ALPHA, 1) != 0 ? (0.82f + 0.18f * eased) : 1f;
         applyTransform(s, s, movePct, alpha);
         sApplied++;
         sHandler.postDelayed(TICK, TICK_MS);
@@ -272,8 +327,9 @@ public final class LeashFollow {
     // 句柄刷新 & 配置
     // ------------------------------------------------------------------
 
-    /** 从 LeashProbe 已经探到的状态栏 WindowState 上取 surface 和 frame */
+    /** 从 LeashProbe 已经探到的状态栏 WindowState 上取 surface 和 frame；拿到就缓存 */
     private static boolean refreshSurface() {
+        if (sSbSc != null) return true; // 缓存命中，避免每次转场失败（之前 txErr=no-sc 就是这么来的）
         try {
             Object ws = LeashProbe.statusBarWindowState();
             if (ws == null) {
@@ -293,6 +349,7 @@ public final class LeashFollow {
                 sFrameR = f[2];
                 sFrameB = f[3];
             }
+            sLastErr = "-";
             return true;
         } catch (Throwable t) {
             sLastErr = t.getClass().getSimpleName();
@@ -315,12 +372,23 @@ public final class LeashFollow {
 
     /** 给 LeashProbe 的自检用 */
     static String summary() {
+        String types;
+        synchronized (TYPES) {
+            StringBuilder sb = new StringBuilder();
+            for (java.util.Map.Entry<Integer, Integer> e : TYPES.entrySet()) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(e.getKey()).append(':').append(e.getValue());
+            }
+            types = sb.length() == 0 ? "-" : sb.toString();
+        }
         return "tx=" + (sRunning ? 1 : 0)
                 + " txHook=" + (sHooked ? 1 : 0)
                 + " txStart=" + sStarted
+                + " txSkip=" + sSkipped
                 + " txFrame=" + sApplied
                 + " txRestore=" + sRestored
                 + " txSc=" + (sSbSc != null ? 1 : 0)
-                + " txErr=" + sLastErr;
+                + " txErr=" + sLastErr
+                + " txTypes=" + types;
     }
 }

@@ -369,6 +369,11 @@ public final class LeashProbe {
         return surfaceOf(ws);
     }
 
+    /** 反射读任意字段（给 LeashFollow 读 Transition.mType 之类用） */
+    static Object fieldOf(Object target, String name) {
+        return fieldAny(target, name);
+    }
+
     /** 返回 [left, top, right, bottom]，拿不到返回 null */
     static int[] frameOfWindow(Object ws) {
         if (ws == null) return null;

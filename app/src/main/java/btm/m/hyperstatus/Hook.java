@@ -163,20 +163,6 @@ public class Hook implements IXposedHookLoadPackage {
                                 ActivityManager.RunningTaskInfo info =
                                         (ActivityManager.RunningTaskInfo) param.args[0];
                                 PillController.onTaskMoved(info);
-                                // 把包名一起给跟随功能：它要判断是「打开」还是「回桌面关闭」
-                                try {
-                                    String pkg = null;
-                                    if (info != null) {
-                                        if (info.topActivity != null) {
-                                            pkg = info.topActivity.getPackageName();
-                                        } else if (info.baseActivity != null) {
-                                            pkg = info.baseActivity.getPackageName();
-                                        }
-                                    }
-                                    FollowAnim.onTaskMoved(pkg);
-                                } catch (Throwable t) {
-                                    XLog.e("follow anim onTaskMoved", t);
-                                }
                             } catch (Throwable t) {
                                 XLog.e("onTaskMovedToFront", t);
                             }
@@ -208,12 +194,6 @@ public class Hook implements IXposedHookLoadPackage {
                                 XLog.e("start status bar controller", t);
                             }
                             try {
-                                FollowAnim.start((Context) param.thisObject,
-                                        lpparam.classLoader);
-                            } catch (Throwable t) {
-                                XLog.e("start follow anim", t);
-                            }
-                            try {
                                 // 把「模块真的活在 SystemUI 里」这件事告诉应用侧。
                                 // 单独 try：状态通道不能因为控制器出问题而一起挂掉
                                 HookStatus.install((Context) param.thisObject, sHookCount);
@@ -232,10 +212,6 @@ public class Hook implements IXposedHookLoadPackage {
                 }
                 try {
                     StatusBarController.start(app, lpparam.classLoader);
-                } catch (Throwable ignored) {
-                }
-                try {
-                    FollowAnim.start(app, lpparam.classLoader);
                 } catch (Throwable ignored) {
                 }
                 HookStatus.install(app, sHookCount);
