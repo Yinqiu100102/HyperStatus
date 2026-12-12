@@ -135,6 +135,8 @@ public final class FollowAnim {
     private static long sDiagStamp;
     private static String sDiag = "";
     /** 明确记录三个关键类到底找到没有，跟 hooks=无 区分开：找不到 vs 找到没挂上 */
+    private static volatile String sRoots = "";
+    /** 明确记录三个关键类到底找到没有，跟 hooks=无 区分开：找不到 vs 找到没挂上 */
     private static volatile String sFind = "";
     private static volatile long sBootAt;
 
@@ -574,6 +576,7 @@ public final class FollowAnim {
                     sSelfCount++;
                     sAnimating = true;
                     sStartAt = System.currentTimeMillis();
+                    collectRoots();
                     android.animation.ValueAnimator a =
                             android.animation.ValueAnimator.ofFloat(0f, 1f);
                     a.setDuration(SELF_MS);
@@ -631,6 +634,7 @@ public final class FollowAnim {
         sStartCalls++;
         sAnimating = true;
         sStartAt = System.currentTimeMillis();
+        collectRoots();
     }
 
     private static void onProgress(Object[] args) {
@@ -742,6 +746,9 @@ public final class FollowAnim {
 
     /** Canvas 变换只在 draw 里生效，所以每帧都要把目标 View 催一次重绘 */
     private static void invalidateTargets() {
+        // 状态栏到底挂在哪个窗口上不确定，所以把所有窗口根都刷一遍。
+        // 只靠 mWindowRootView 那一个是不行的：实测那一棵树里根本没有 MiuiPhoneStatusBarView 的 draw。
+        invalidateAllWindows();
         try {
             View sync = sSyncView;
             if (sync != null) sync.invalidate();
@@ -756,6 +763,49 @@ public final class FollowAnim {
             for (View v : PillController.handles()) {
                 if (v != null) v.invalidate();
             }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 本进程所有窗口的根 View（WindowManagerGlobal.mViews） */
+    private static List<View> windowRoots() {
+        List<View> out = new ArrayList<>();
+        try {
+            Class<?> wmg = Class.forName("android.view.WindowManagerGlobal");
+            Object inst = wmg.getMethod("getInstance").invoke(null);
+            java.lang.reflect.Field f = wmg.getDeclaredField("mViews");
+            f.setAccessible(true);
+            Object list = f.get(inst);
+            if (list instanceof List) {
+                for (Object o : (List<?>) list) {
+                    if (o instanceof View) out.add((View) o);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static void invalidateAllWindows() {
+        try {
+            for (View v : windowRoots()) {
+                if (v != null) v.invalidate();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 把窗口清单记下来，自检里能看出状态栏可能是哪个窗口画的 */
+    private static void collectRoots() {
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (View v : windowRoots()) {
+                String n = v.getClass().getName();
+                int i = n.lastIndexOf('.');
+                if (sb.length() > 0) sb.append(',');
+                sb.append(i >= 0 ? n.substring(i + 1) : n);
+            }
+            sRoots = sb.length() == 0 ? "-" : sb.toString();
         } catch (Throwable ignored) {
         }
     }
@@ -1003,6 +1053,7 @@ public final class FollowAnim {
                 + " views=" + touched
                 + " checked=" + checked
                 + " drew=" + drew
+                + " roots=" + (sRoots.isEmpty() ? "-" : sRoots)
                 + " hint=" + hint
                 + " hooks=" + (hooks.isEmpty() ? "无" : hooks);
         if (s.equals(sDiag)) return;
