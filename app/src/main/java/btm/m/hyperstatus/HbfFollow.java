@@ -48,7 +48,7 @@ public final class HbfFollow {
     private static final String CLS_DISPLAY_CONTENT = "com.android.server.wm.DisplayContent";
 
     /** 鍗℃鐪嬮棬鐙楋細鏃犺鍥炶皟涓笉涓紝杩欎釜鏃堕棿鍚庝竴瀹氭寕鍥炲師澶?*/
-    private static final long WATCHDOG_MS = 1200L;
+    private static final long WATCHDOG_MS = 2000L;
 
     private static ClassLoader sCl;
     private static android.content.Context sCtx;
@@ -421,18 +421,9 @@ public final class HbfFollow {
                     }
                 }
             });
-            XposedBridge.hookAllMethods(sa, "removeLeash", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    restore("removeLeash");
-                }
-            });
-            XposedBridge.hookAllMethods(sa, "cancelAnimation", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    restore("cancelAnimation");
-                }
-            });
+            // 注意：removeLeash / cancelAnimation 在一次转场里会被几十个窗口调用，
+            // 在这里复原会把跟随提前打断（实测「只跟一小下」就是这个原因）。
+            // 复原统一交给 finishTransition / resetBarState / 看门狗。
             sLeashInfo = "sa-hooked";
             XLog.i("hbf: SurfaceAnimator hooked");
         } catch (Throwable t) {
@@ -452,7 +443,11 @@ public final class HbfFollow {
         // 同一个 leash 只挂一次
         if (sReparentedSc != null && leash == sLastLeash) return;
 
-        Object sbSc = statusBarSurface();
+        Object sbSc = sCachedSbSc;
+        if (sbSc == null) {
+            sbSc = statusBarSurface();
+            if (sbSc != null) sCachedSbSc = sbSc;
+        }
         if (sbSc == null) {
             sLastErr = "leash-no-sb";
             return;
@@ -465,7 +460,13 @@ public final class HbfFollow {
         Object tx = wmTx != null ? wmTx : newTransaction();
         if (tx == null) return;
         try {
-            int prevLayer = layerOf(sbSc);
+            // 出生父层与原 layer 每次转场只记一次，避免被后续 leash 覆盖成 leash 自己
+            if (sBirthParentSc == null) {
+                sBirthParentSc = birth;
+                sSbLayer = layerOf(sbSc);
+                sSbSc = sbSc;
+            }
+            int prevLayer = sSbLayer;
             // 用 WM 自己的事务，和 leash 创建一起生效
             call(tx, "setLayer", new Class<?>[]{android.view.SurfaceControl.class, int.class},
                     sbSc, Integer.MAX_VALUE);
@@ -477,9 +478,8 @@ public final class HbfFollow {
                 call(tx, "apply", new Class<?>[]{});
             }
             sReparentedSc = sbSc;
-            sBirthParentSc = birth;
-            sSbLayer = prevLayer;
             sLastLeash = leash;
+            sLastAnimatable = animatable;
             sActive = true;
             sStarted++;
             sStartAt = System.currentTimeMillis();
@@ -496,14 +496,21 @@ public final class HbfFollow {
     }
 
     private static volatile Object sLastLeash;
+    private static volatile Object sLastAnimatable;
+    private static volatile Object sCachedSbSc;
 
     /** 只处理应用侧的动画容器（Task / ActivityRecord），别碰状态栏自己的 leash */
+    /**
+     * 只要不是状态栏/导航栏自己的窗口，就当作可跟随的目标。
+     *
+     * 之前试过用 attrs.type < 2000 严格筛应用窗口，结果大部分 leash 被排除、几乎不跟随
+     * （sa 从 49/77 掉到 2/14），所以这里只排除状态栏(2000)/导航栏(2013)。
+     */
     private static boolean isAppAnimatable(Object animatable) {
         if (animatable == null) return false;
         String n = animatable.getClass().getName();
         if (!n.startsWith("com.android.server.wm.")) return false;
         if (n.contains("WindowState")) {
-            // 状态栏/导航栏自己的 leash 不要碰
             Object attrs = fieldOf(animatable, "mAttrs");
             Object type = attrs == null ? null : fieldOf(attrs, "type");
             if (type instanceof Integer) {
@@ -1145,6 +1152,9 @@ public final class HbfFollow {
             }
             sReparentedSc = null;
             sBirthParentSc = null;
+            sLastLeash = null;
+            sLastAnimatable = null;
+            sCachedSbSc = null;
             return;
         }
         Object msc = sSbSc;
