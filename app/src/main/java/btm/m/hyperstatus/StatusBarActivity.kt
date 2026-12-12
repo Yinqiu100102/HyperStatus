@@ -92,6 +92,7 @@ class StatusBarActivity : ComponentActivity() {
         var hidden by remember { mutableStateOf(parseHidden(rdStr(Config.KEY_SB_HIDDEN))) }
         var qsOnly by remember { mutableStateOf(rdInt(Config.KEY_SB_QS_ONLY, 0) != 0) }
         var enabled by remember { mutableStateOf(rdInt(Config.KEY_SB_ENABLED, 1) != 0) }
+        var follow by remember { mutableStateOf(rdInt(Config.KEY_FOLLOW, 0) != 0) }
         var hookActive by remember { mutableStateOf<Boolean?>(null) }
         var moduleEnabled by remember { mutableStateOf(rdInt(Config.KEY_ENABLED, 1) != 0) }
         var err by remember { mutableStateOf<String?>(null) }
@@ -100,6 +101,7 @@ class StatusBarActivity : ComponentActivity() {
             hidden = parseHidden(rdStr(Config.KEY_SB_HIDDEN))
             qsOnly = rdInt(Config.KEY_SB_QS_ONLY, 0) != 0
             enabled = rdInt(Config.KEY_SB_ENABLED, 1) != 0
+            follow = rdInt(Config.KEY_FOLLOW, 0) != 0
             moduleEnabled = rdInt(Config.KEY_ENABLED, 1) != 0
             hookActive = withContext(Dispatchers.IO) {
                 HookStatus.probe(this@StatusBarActivity, 1200L) == HookStatus.ACTIVE
@@ -107,7 +109,7 @@ class StatusBarActivity : ComponentActivity() {
         }
 
         PageScaffold(
-            title = "状态栏图标功能",
+            title = "状态栏功能",
             isBlurEnabled = ui.blurEnabled,
             onBack = { finish() },
         ) {
@@ -123,6 +125,30 @@ class StatusBarActivity : ComponentActivity() {
                             summary = "在 LSPosed 里启用模块并重启系统界面后，这里的设置才会生效",
                         )
                     }
+                }
+            }
+
+            item { SmallTitle(text = "状态栏跟随") }
+            item {
+                Card(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 12.dp)
+                ) {
+                    SwitchPreference(
+                        checked = follow,
+                        onCheckedChange = { v ->
+                            follow = v
+                            err = wrInt(Config.KEY_FOLLOW, if (v) 1 else 0)
+                        },
+                        title = "状态栏跟随应用动画",
+                        enabled = hookActive != false && moduleEnabled,
+                        summary = when {
+                            !moduleEnabled -> "模块总开关已关闭，设置暂不生效"
+                            follow -> "已启用，开关应用时状态栏跟随窗口动画"
+                            else -> "已关闭"
+                        },
+                    )
                 }
             }
 

@@ -27,7 +27,7 @@
         <activity
             android:name=".StatusBarActivity"
             android:exported="false"
-            android:label="状态栏图标功能"
+            android:label="状态栏功能"
             android:theme="@style/AppTheme"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
@@ -35,13 +35,6 @@
             android:name=".PillFeatureActivity"
             android:exported="false"
             android:label="小横条功能"
-            android:theme="@style/AppTheme"
-            android:configChanges="orientation|screenSize|keyboardHidden" />
-
-        <activity
-            android:name=".AnimFollowActivity"
-            android:exported="false"
-            android:label="状态栏跟随动画"
             android:theme="@style/AppTheme"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 

@@ -69,20 +69,20 @@ public class Hook implements IXposedHookLoadPackage {
      * 所以等 Application.onCreate —— 那时启动序列已经走完，拿到的也是真正的系统 Context。
      */
     private void hookSystemServer(final XC_LoadPackage.LoadPackageParam lpparam) {
-        // 状态栏跟随（移植自 HyperBarFollow 的镜像复制方案）。
-        // 启动放到 Application.onCreate：那时启动序列已走完，拿到的是真正的系统 Context。
-        // 绝不能在更早的时机调 ActivityThread.systemMain()——那会让 provider 安装失败、
-        // system_server 无限崩溃重启。
+        // 状态栏跟随：直接复刻澎湃 3.0 的服务端实现（reparentStausBarToAppTask）。
+        // 启动必须放到 Application.onCreate —— 那时 system_server 的启动序列已走完，
+        // 拿到的才是真正的系统 Context；更早的动作（尤其 ActivityThread.systemMain()）
+        // 会让 provider 安装失败、system_server 无限崩溃重启。
         try {
             XposedHelpers.findAndHookMethod("android.app.Application", lpparam.classLoader,
                     "onCreate", new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             try {
-                                BarFollow.start(lpparam.classLoader,
+                                FollowNative.start(lpparam.classLoader,
                                         (Context) param.thisObject);
                             } catch (Throwable t) {
-                                XLog.e("bar follow start", t);
+                                XLog.e("follow native start", t);
                             }
                         }
                     });
