@@ -1,6 +1,7 @@
 ﻿plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
@@ -51,8 +52,9 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        // miuix-nav 等依赖以 JVM target 21 编译，内联它的 bytecode 需要同为 21
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     buildFeatures {
@@ -80,6 +82,8 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-squircle:$miuix")
     // 澎湃4 的页面转场与手势返回（NavDisplay / NavController / nav transition）
     implementation("top.yukonga.miuix.kmp:miuix-nav:$miuix")
+    // miuix-nav 要求路由标注 @Serializable（返回栈保存/恢复）
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     // 玻璃材质与弹窗视觉（GlassPopupVisuals / GlassAnchorSurface / GlassStyle）
     implementation("top.yukonga.miuix.kmp:miuix-glass:$miuix")
 
@@ -93,4 +97,10 @@ dependencies {
 
     // 鍙祴绾€昏緫锛堝寘鍚嶅垪琛ㄨВ鏋愮瓑锛夛紝涓嶄緷璧?Android framework
     testImplementation("junit:junit:4.13.2")
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+    }
 }

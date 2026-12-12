@@ -139,6 +139,15 @@
 弹窗相关组件（`OverlayDropdownPreference` → `OverlayDropdownPopup` → `OverlayListPopup` → `ListPopup`）
 全部由库负责动画，升级依赖即可，**不需要也不应该自己写**。
 
+### 已知坑：导航栏参数与命中区
+
+- `NavigationBar(mode = IconWithSelectedLabel)` 与 `FloatingNavigationBar(shadowElevation / horizontalOutSidePadding)`
+  实测会让**导航项点不动**（图标画出来了，但点击不触发）。已回退到最简调用
+  `NavigationBar { }` / `FloatingNavigationBar { }`，点击恢复正常。
+  想用这些参数时必须先在真机上验证每一项都能点。
+- 底部导航栏放进 `NavDisplay` 的 entry 里同样点不动（滑动与页内开关正常），
+  所以页面转场迁移尚未启用，见下条。
+
 ### 交互规范
 
 1. **功能开关默认全部关闭**：`hidepill_pill_enabled` / `hidepill_sb_enabled` / `hidepill_follow_enabled` 缺省均为 `0`
@@ -262,6 +271,8 @@ hook DisplayPolicy.removeWindowLw → 同一对象时清空
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-12-12 | 0.1.1-rc01 | 删除全部旧跟随实现（`HbfFollow`/`BarFollow`/`AnimFollowActivity`）；页面改名「状态栏功能」并新增唯一跟随开关；新增 `FollowNative` 接入 3.0 原生调用；修复三个开关联动 bug；两功能页结构统一；版本号改为 rc 规则 |
+| 2026-12-12 | 0.1.1-rc01 | 尝试把两个子页迁到 `NavDisplay`（新增 `ui/nav/{NavKeys,SettingsIO,PillFeaturePage,StatusBarPage}`，加 kotlinx-serialization 插件，JVM target 17→21）：编译通过，但**导航栏点击失效**，已回退 MainActivity/两个 Activity，保留新增文件作为后续基础 |
+| 2026-12-12 | 0.1.1-rc01 | 导航栏参数化（IconWithSelectedLabel / 悬浮栏阴影与外侧留白）**导致导航项点不动**，已回退为最简调用；坑已记入「已知坑」 |
 | 2026-12-12 | 0.1.1-rc01 | 引入 `miuix-nav` + `miuix-glass`；导航栏按参考包 bdFun 的样式改：标准栏 `IconWithSelectedLabel` + 无分隔线，悬浮栏显式使用 `ShadowElevation` / `HorizontalOutSidePadding` |
 | 2026-12-12 | 0.1.1-rc01 | 依赖 MiuiX 0.9.5-rc05 → **0.9.5-rc06**：拿到 Popup Safe-Area & Anchor Reveal（#500），气泡从锚点展开，替换旧的弹性展开 |
 | 2026-12-12 | 0.1.1-rc01 | 界面动画升级：分页弹簧从手写 `spring(322.2f, …)` 改为调用 MiuiX `folmeSpring(damping 0.8 / response 0.3)`；确认其余动画均来自 MiuiX 组件本身 |
