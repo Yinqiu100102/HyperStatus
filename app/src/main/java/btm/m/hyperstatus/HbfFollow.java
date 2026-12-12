@@ -322,8 +322,16 @@ public final class HbfFollow {
                 task = findTaskFromDisplay(sDisplayContent);
                 if (task != null) sProbeInfo = sProbeInfo + " disp-task=1";
             }
-            Object targetSc = task == null ? null : call(task, "getStatusBarParent");
-            if (targetSc == null && task != null) targetSc = fieldOf(task, "mStatusBarParent");
+            // 优先挂到「正在做动画的 leash」上：Task.getStatusBarParent() 那个容器不参与缩放，
+            // 挂上去看不出跟随；change.getLeash() 才是被动画驱动的 surface。
+            Object leash = appChangeLeash(pa.info);
+            Object targetSc = leash;
+            String targetSrc = "leash";
+            if (targetSc == null && task != null) {
+                targetSc = call(task, "getStatusBarParent");
+                if (targetSc == null) targetSc = fieldOf(task, "mStatusBarParent");
+                targetSrc = "taskParent";
+            }
             Object birthSc = findBirthParentSurface(container);
 
             if (targetSc != null && birthSc != null) {
@@ -339,6 +347,12 @@ public final class HbfFollow {
                         sc, followAlpha());
                 call(txr, "setLayer", new Class<?>[]{android.view.SurfaceControl.class, int.class},
                         sc, Integer.MAX_VALUE);
+                // 调试：验证位置是否可控（会不会被 WM 每帧覆盖）
+                int dbgMove = readInt("hidepill_af_debug_move", 0);
+                if (dbgMove != 0) {
+                    call(txr, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
+                            float.class, float.class}, sc, 0f, (float) dbgMove);
+                }
                 call(txr, "reparent", new Class<?>[]{android.view.SurfaceControl.class,
                         android.view.SurfaceControl.class}, sc, targetSc);
                 call(txr, "show", new Class<?>[]{android.view.SurfaceControl.class}, targetSc);
@@ -351,7 +365,7 @@ public final class HbfFollow {
                 sStarted++;
                 sStartAt = System.currentTimeMillis();
                 sLastErr = "-";
-                sLastInfo = "reparent ok layer=" + prevLayer;
+                sLastInfo = "reparent ok via=" + targetSrc + " layer=" + prevLayer;
                 scheduleWatchdog();
                 XLog.i("hbf: reparented sb into task.getStatusBarParent, prevLayer=" + prevLayer);
                 return;
@@ -423,6 +437,36 @@ public final class HbfFollow {
         } catch (Throwable t) {
             sShapeInfo = "shape-err";
         }
+    }
+
+    /**
+     * 取「正在被动画驱动的 leash」。
+     *
+     * 转场里真正会缩放/位移的是 TransitionInfo.Change 的 leash（WM 为每个窗口建的动画层），
+     * 所以要把状态栏挂到它下面，才会跟着应用卡片一起动。
+     */
+    private static Object appChangeLeash(Object info) {
+        if (info == null) return null;
+        Object changes = null;
+        for (String m : new String[]{"getChanges", "getTargets"}) {
+            changes = call(info, m);
+            if (changes != null) break;
+        }
+        if (changes == null) changes = fieldOf(info, "mChanges");
+        for (Object ch : flatten(changes)) {
+            Object l = leashOf(ch);
+            if (l == null) continue;
+            // 跳过状态栏自己那一项，其余第一个能动的就是应用窗口
+            Object cont = call(ch, "getContainer");
+            if (cont == null) cont = fieldOf(ch, "mContainer");
+            if (cont != null && cont.getClass().getName().contains("WindowState")) {
+                Object attrs = fieldOf(cont, "mAttrs");
+                Object type = attrs == null ? null : fieldOf(attrs, "type");
+                if (type instanceof Integer && ((Integer) type) == 2000) continue;
+            }
+            return l;
+        }
+        return null;
     }
 
     /**
@@ -591,6 +635,8 @@ public final class HbfFollow {
     }
 
     private static float followAlpha() {
+        // 调试开关：强制 alpha=0，用来判定 SurfaceControl 事务到底有没有生效
+        if (readInt("hidepill_af_debug_alpha0", 0) != 0) return 0f;
         if (sCtx == null) return 1f;
         try {
             int v = Settings.Global.getInt(sCtx.getContentResolver(),
