@@ -44,6 +44,11 @@ public final class LeashProbe {
     /** 状态栏窗口是从哪条路找到的：policy / type / - */
     private static volatile String sSbSrc = "-";
     private static volatile String sNavSrc = "-";
+    private static volatile String sSbPolicyCls = "-";
+    private static volatile String sSbTypeCls = "-";
+    private static volatile String sNavPolicyCls = "-";
+    private static volatile String sNavTypeCls = "-";
+    private static volatile boolean sSbTypeFound;
 
     private static final Runnable POLL = new Runnable() {
         @Override
@@ -228,46 +233,96 @@ public final class LeashProbe {
         return null;
     }
 
-    /** 状态栏 WindowState：先走 DisplayPolicy，再按窗口类型兜底 */
+    /** 状态栏 WindowState：policy 与「按类型找」两条路都试，优先取能拿到 surface 的那个 */
     private static Object statusBarWindow() {
-        Object sb = windowState("mStatusBar");
-        if (sb != null) {
-            sSbSrc = "policy";
-            return sb;
-        }
+        Object byPolicy = windowState("mStatusBar");
         Object byType = findByWindowType(2000);
-        if (byType != null) {
+        sSbPolicyCls = simpleName(byPolicy);
+        sSbTypeCls = byType != null ? simpleName(byType) : "-";
+        sSbTypeFound = byType != null;
+
+        boolean pSc = surfaceOf(byPolicy) != null;
+        boolean tSc = surfaceOf(byType) != null;
+
+        if (byPolicy != null && pSc) {
+            sSbSrc = "policy";
+            return byPolicy;
+        }
+        if (byType != null && tSc) {
             sSbSrc = "type";
             return byType;
         }
-        if (!"policy".equals(sSbSrc)) sSbSrc = "-";
+        if (byPolicy != null) {
+            sSbSrc = "policy-nosc";
+            return byPolicy;
+        }
+        if (byType != null) {
+            sSbSrc = "type-nosc";
+            return byType;
+        }
+        sSbSrc = "-";
         return null;
     }
 
     private static Object navigationBarWindow() {
-        Object nav = windowState("mNavigationBar");
-        if (nav != null) {
-            sNavSrc = "policy";
-            return nav;
-        }
+        Object byPolicy = windowState("mNavigationBar");
         Object byType = findByWindowType(2013);
-        if (byType != null) {
+        sNavPolicyCls = simpleName(byPolicy);
+        sNavTypeCls = byType != null ? simpleName(byType) : "-";
+
+        boolean pSc = surfaceOf(byPolicy) != null;
+        boolean tSc = surfaceOf(byType) != null;
+
+        if (byPolicy != null && pSc) {
+            sNavSrc = "policy";
+            return byPolicy;
+        }
+        if (byType != null && tSc) {
             sNavSrc = "type";
             return byType;
         }
-        if (!"policy".equals(sNavSrc)) sNavSrc = "-";
+        if (byPolicy != null) {
+            sNavSrc = "policy-nosc";
+            return byPolicy;
+        }
+        if (byType != null) {
+            sNavSrc = "type-nosc";
+            return byType;
+        }
+        sNavSrc = "-";
         return null;
     }
 
-    /** WindowState → SurfaceControl（只读，无副作用） */
+    /** WindowState → SurfaceControl（只读，无副作用）。4.0 上 getSurfaceControl() 可能返回 null，多路兜底 */
     private static Object surfaceOf(Object ws) {
         if (ws == null) return null;
+        Object v;
         try {
             Method m = ws.getClass().getMethod("getSurfaceControl");
-            return m.invoke(ws);
+            v = m.invoke(ws);
+            if (v != null) return v;
         } catch (Throwable ignored) {
         }
-        return fieldAny(ws, "mSurfaceControl");
+        v = fieldAny(ws, "mSurfaceControl");
+        if (v != null) return v;
+        v = fieldAny(ws, "mSurfaceControlBuilder");
+        if (v != null) return v;
+        // WindowContainer 上还有个 getSurfaceControl()，从父类再试一次
+        try {
+            Method m = ws.getClass().getMethod("getSurfaceControl");
+            m.setAccessible(true);
+            v = m.invoke(ws);
+            if (v != null) return v;
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String simpleName(Object o) {
+        if (o == null) return "-";
+        String n = o.getClass().getName();
+        int i = n.lastIndexOf('.');
+        return i >= 0 ? n.substring(i + 1) : n;
     }
 
     /** WindowState 当前 frame（只读） */
@@ -321,7 +376,11 @@ public final class LeashProbe {
                 + " dc=" + (sDisplayContent != null ? 1 : 0)
                 + " dp=" + (dp != null ? 1 : 0)
                 + " sb=" + (sb != null ? 1 : 0) + "@" + sSbSrc
+                + " sbCls=" + sSbPolicyCls
+                + " sbType=" + (sSbTypeFound ? 1 : 0) + ":" + sSbTypeCls
                 + " nav=" + (nav != null ? 1 : 0) + "@" + sNavSrc
+                + " navCls=" + sNavPolicyCls
+                + " navType=" + sNavTypeCls
                 + " sbSc=" + (sbSc != null ? 1 : 0)
                 + " navSc=" + (navSc != null ? 1 : 0)
                 + " sbFrame=" + frameOf(sb)
