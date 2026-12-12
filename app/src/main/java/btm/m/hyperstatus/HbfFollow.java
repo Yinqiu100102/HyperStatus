@@ -183,7 +183,8 @@ public final class HbfFollow {
         public void run() {
             try {
                 writeDiag();
-                if (sActive && System.currentTimeMillis() - sStartAt > WATCHDOG_MS + 500L) {
+                if (sActive && System.currentTimeMillis() - sStartAt > WATCHDOG_MS + 500L
+                        && readInt("hidepill_af_debug_hold", 0) <= 0) {
                     restore("watchdog-main");
                 }
             } catch (Throwable t) {
@@ -432,6 +433,30 @@ public final class HbfFollow {
         }
     }
 
+    /**
+     * 优先用 MIUI 设计好的入口：Task.getStatusBarParent() 返回的 SurfaceControl。
+     * 这是 MIUI 自己 BarFollowAnimationImpl 用来挂状态栏的容器，由它的动画控制器驱动；
+     * 只有在拿不到 Task 时才退回「挂进 WindowState 的 animation leash」。
+     */
+    private static Object miuiTargetSurface(Object fallbackLeash) {
+        try {
+            Object task = findTaskFromDisplay(sDisplayContent);
+            if (task != null) {
+                Object t = call(task, "getStatusBarParent");
+                if (t == null) t = fieldOf(task, "mStatusBarParent");
+                if (t != null) {
+                    sTargetSrc = "taskParent";
+                    return t;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        sTargetSrc = "leash";
+        return fallbackLeash;
+    }
+
+    private static volatile String sTargetSrc = "-";
+
     private static void onLeashCreated(Object animatable, Object leash, Object wmTx) {
         if (sLeashCreated <= 10) {
             sLeashInfo = simple(animatable) + "/leash=" + (leash != null ? 1 : 0);
@@ -457,6 +482,8 @@ public final class HbfFollow {
             sLastErr = "leash-no-birth";
             return;
         }
+        Object target = miuiTargetSurface(leash);
+        if (target == null) return;
         Object tx = wmTx != null ? wmTx : newTransaction();
         if (tx == null) return;
         try {
@@ -471,7 +498,13 @@ public final class HbfFollow {
             call(tx, "setLayer", new Class<?>[]{android.view.SurfaceControl.class, int.class},
                     sbSc, Integer.MAX_VALUE);
             call(tx, "reparent", new Class<?>[]{android.view.SurfaceControl.class,
-                    android.view.SurfaceControl.class}, sbSc, leash);
+                    android.view.SurfaceControl.class}, sbSc, target);
+            // 挂进去之后把位置和矩阵归到原点，避免落在容器之外看不见
+            call(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
+                    float.class, float.class}, sbSc, 0f, 0f);
+            call(tx, "setMatrix", new Class<?>[]{android.view.SurfaceControl.class,
+                            float.class, float.class, float.class, float.class},
+                    sbSc, 1f, 0f, 0f, 1f);
             if (tx == wmTx) {
                 // 不额外 apply：由 WM 提交这个事务
             } else {
@@ -515,9 +548,10 @@ public final class HbfFollow {
             Object type = attrs == null ? null : fieldOf(attrs, "type");
             if (type instanceof Integer) {
                 int t = (Integer) type;
-                if (t == 2000 || t == 2013) return false;
+                // 只要应用主窗口（1..99），状态栏/导航栏/壁纸/输入法一概不挂
+                return t >= 1 && t < 100;
             }
-            return true;
+            return false;
         }
         return n.endsWith("Task") || n.endsWith("ActivityRecord")
                 || n.contains("TaskFragment");
@@ -1118,6 +1152,11 @@ public final class HbfFollow {
     /** 鎶婄姸鎬佹爮澶嶄綅锛氱煩闃靛綊 1銆佷綅缃洖鍘熷 */
     /** 复位：reparent 模式挂回原始父层；矩阵模式把矩阵/位置还原 */
     private static void restore(String why) {
+        // 调试：hold 期间不复原，用来静止截图判定 reparent 到底有没有视觉效果
+        int hold = readInt("hidepill_af_debug_hold", 0);
+        if (hold > 0 && System.currentTimeMillis() - sStartAt < hold) {
+            return;
+        }
         sActive = false;
         Object tx = newTransaction();
         if (tx == null) {
@@ -1470,7 +1509,7 @@ public final class HbfFollow {
                 + " fail=" + sFail
                 + " err=" + sLastErr
                 + " info=" + sLastInfo
-                + " probe=" + sProbeInfo + " stub=" + sStubInfo + " miui=" + (sMiuiHooked ? 1 : 0)+ "/" + sMiuiReparent + "/" + sMiuiLeashCreate + "/" + sMiuiReset+ "/" + sMiuiLeashRemoved+ " sa=" + sLeashReparented + "/" + sLeashCreated + " " + sLeashInfo
+                + " probe=" + sProbeInfo + " stub=" + sStubInfo + " miui=" + (sMiuiHooked ? 1 : 0)+ "/" + sMiuiReparent + "/" + sMiuiLeashCreate + "/" + sMiuiReset+ "/" + sMiuiLeashRemoved+ " sa=" + sLeashReparented + "/" + sLeashCreated + " " + sLeashInfo+ " tgt=" + sTargetSrc
                 + " types=" + types;
     }
 
