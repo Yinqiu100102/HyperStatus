@@ -60,9 +60,11 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBar
+import top.yukonga.miuix.kmp.basic.FloatingNavigationBarDefaults
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBarItem
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.NavigationBar
+import top.yukonga.miuix.kmp.basic.NavigationBarDisplayMode
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -311,7 +313,13 @@ class MainActivity : ComponentActivity() {
                 when {
                     // 悬浮导航栏
                     floatingNav -> {
-                        FloatingNavigationBar {
+                        // 与参考实现一致：显式走 MiuiX 的悬浮栏默认值
+                        // （外侧 36dp 留白、胶囊阴影），动画由组件自带
+                        FloatingNavigationBar(
+                            shadowElevation = FloatingNavigationBarDefaults.ShadowElevation,
+                            horizontalOutSidePadding =
+                                FloatingNavigationBarDefaults.HorizontalOutSidePadding,
+                        ) {
                             labels.forEachIndexed { index, label ->
                                 FloatingNavigationBarItem(
                                     selected = selectedIndex == index,
@@ -325,7 +333,10 @@ class MainActivity : ComponentActivity() {
 
                     // 标准导航栏
                     else -> {
-                        NavigationBar {
+                        NavigationBar(
+                            mode = NavigationBarDisplayMode.IconWithSelectedLabel,
+                            showDivider = false,
+                        ) {
                             labels.forEachIndexed { index, label ->
                                 NavigationBarItem(
                                     selected = selectedIndex == index,
