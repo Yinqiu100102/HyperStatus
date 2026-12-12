@@ -107,6 +107,22 @@
 - **提示卡（err）**：独立 `item`，放在页面最末
 - **区块标题用功能名**（如「桌面小横条」「状态栏跟随」「状态栏图标隐藏」「其他」）
 
+### 动画规范（硬性）
+
+**动画一律调用 MiuiX 提供的实现，禁止手写系数/曲线。**
+
+| 场景 | 用什么 |
+|---|---|
+| 分页切换（点击底部导航） | `top.yukonga.miuix.kmp.anim.folmeSpring(damping = 0.8f, response = 0.3f, visibilityThreshold = 0.5f)` |
+| 需要缓动的 tween | `top.yukonga.miuix.kmp.anim.SinOutEasing` / `AccelerateEasing` / `DecelerateEasing` |
+| 顶栏滚动收起 | `MiuixScrollBehavior` + `TopAppBar`（组件自带） |
+| 底部导航指示器 | `NavigationBar` / `FloatingNavigationBar`（组件自带） |
+| 开关、复选框、滑块 | MiuiX 对应组件（自带 folme 动画） |
+| 顶栏渐进模糊 | `BlurredBar` + `layerBackdrop`（组件自带） |
+
+说明：`folmeSpring` 的参数取自 MiuiX 自身弹窗进入动画（`DialogMotion#enterSpec`：damping 0.8 / response 0.3），
+属于库里最接近页面级转场的一组值；**不要自己再凑 stiffness / dampingRatio**。
+
 ### 交互规范
 
 1. **功能开关默认全部关闭**：`hidepill_pill_enabled` / `hidepill_sb_enabled` / `hidepill_follow_enabled` 缺省均为 `0`
@@ -230,6 +246,7 @@ hook DisplayPolicy.removeWindowLw → 同一对象时清空
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-12-12 | 0.1.1-rc01 | 删除全部旧跟随实现（`HbfFollow`/`BarFollow`/`AnimFollowActivity`）；页面改名「状态栏功能」并新增唯一跟随开关；新增 `FollowNative` 接入 3.0 原生调用；修复三个开关联动 bug；两功能页结构统一；版本号改为 rc 规则 |
+| 2026-12-12 | 0.1.1-rc01 | 界面动画升级：分页弹簧从手写 `spring(322.2f, …)` 改为调用 MiuiX `folmeSpring(damping 0.8 / response 0.3)`；确认其余动画均来自 MiuiX 组件本身 |
 | 2026-12-12 | （未发版） | 定位跟随阻塞点：`MULTIS_STATUSBAR_ENABLED=false`，确认需补第二块状态栏窗口；开始下载 onyx 3.0.302.0 ROM 用于对照 |
 
 ---
