@@ -50,6 +50,11 @@ public class Hook implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 XLog.e("leash probe start", t);
             }
+            try {
+                LeashFollow.start(LeashProbe.ctx(), lpparam.classLoader);
+            } catch (Throwable t) {
+                XLog.e("leash follow start", t);
+            }
             return;
         }
 

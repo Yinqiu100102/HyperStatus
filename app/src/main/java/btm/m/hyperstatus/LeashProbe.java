@@ -349,8 +349,51 @@ public final class LeashProbe {
         return "-";
     }
 
-    private static int classExists(String name) {
+    // ------------------------------------------------------------------
+    // 给 LeashFollow 用的包内接口（都只读）
+    // ------------------------------------------------------------------
+
+    static Context ctx() {
+        return sCtx;
+    }
+
+    static Object statusBarWindowState() {
         try {
+            return statusBarWindow();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    static Object surfaceOfWindow(Object ws) {
+        return surfaceOf(ws);
+    }
+
+    /** 返回 [left, top, right, bottom]，拿不到返回 null */
+    static int[] frameOfWindow(Object ws) {
+        if (ws == null) return null;
+        try {
+            Object frames = fieldAny(ws, "mWindowFrames");
+            Object rect = frames == null ? null : fieldAny(frames, "mFrame");
+            if (rect instanceof android.graphics.Rect) {
+                android.graphics.Rect r = (android.graphics.Rect) rect;
+                return new int[]{r.left, r.top, r.right, r.bottom};
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Method m = ws.getClass().getMethod("getBounds");
+            Object r = m.invoke(ws);
+            if (r instanceof android.graphics.Rect) {
+                android.graphics.Rect rect = (android.graphics.Rect) r;
+                return new int[]{rect.left, rect.top, rect.right, rect.bottom};
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static int classExists(String name) {        try {
             return XposedHelpers.findClassIfExists(name, sCl) != null ? 1 : 0;
         } catch (Throwable t) {
             return 0;
@@ -388,7 +431,8 @@ public final class LeashProbe {
                 + " stub=" + classExists("com.android.server.wm.BarFollowAnimationStub")
                 + " trans=" + classExists("com.android.server.wm.Transition")
                 + " shTrans=" + classExists("com.android.wm.shell.transition.Transitions")
-                + " shHandler=" + classExists("com.android.wm.shell.transition.DefaultTransitionHandler");
+                + " shHandler=" + classExists("com.android.wm.shell.transition.DefaultTransitionHandler")
+                + " " + LeashFollow.summary();
         if (s.equals(sDiag)) return;
         sDiag = s;
         try {
