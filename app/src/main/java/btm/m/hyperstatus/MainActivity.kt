@@ -427,8 +427,15 @@ class MainActivity : ComponentActivity() {
         onRecheck: () -> Unit,
         onOpenLsposed: () -> Unit,
         onRestartSystemUI: () -> Unit,
+        refreshing: Boolean = false,
+        onRefresh: (() -> Unit)? = null,
     ) {
-        PageScaffold(title = "HyperStatus", isBlurEnabled = blurEnabled) {
+        PageScaffold(
+            title = "HyperStatus",
+            isBlurEnabled = blurEnabled,
+            refreshing = refreshing,
+            onRefresh = onRefresh,
+        ) {
             item {
                 val dark = isInDarkTheme()
                 val active = activation == Activation.Active

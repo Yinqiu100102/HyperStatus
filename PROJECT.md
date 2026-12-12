@@ -148,6 +148,18 @@
 - 底部导航栏放进 `NavDisplay` 的 entry 里同样点不动（滑动与页内开关正常），
   所以页面转场迁移尚未启用，见下条。
 
+### 已移植的库控件动画
+
+| 控件 | 用途 | 来源 |
+|---|---|---|
+| `PullToRefresh` | 首页下拉重新检测激活状态（指示器展开/旋转/完成回落） | MiuiX，中文文案「下拉刷新/松开刷新/正在刷新/刷新完成」 |
+
+### 已知坑：玻璃顶栏
+
+`GlassTopAppBar(title, backdrop, scrollBehavior, navigationIcon, actions)` 在本项目 PageScaffold 的
+Scaffold 布局里**标题与背景带都不渲染**（整页顶部空白）。已回退为 `BlurredBar + TopAppBar`。
+要用玻璃顶栏需要单独验证 backdrop 采样链路（列表必须 `layerBackdrop(backdrop)` 且顶栏在采样区域内）。
+
 ### 交互规范
 
 1. **功能开关默认全部关闭**：`hidepill_pill_enabled` / `hidepill_sb_enabled` / `hidepill_follow_enabled` 缺省均为 `0`
@@ -271,6 +283,7 @@ hook DisplayPolicy.removeWindowLw → 同一对象时清空
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-12-12 | 0.1.1-rc01 | 删除全部旧跟随实现（`HbfFollow`/`BarFollow`/`AnimFollowActivity`）；页面改名「状态栏功能」并新增唯一跟随开关；新增 `FollowNative` 接入 3.0 原生调用；修复三个开关联动 bug；两功能页结构统一；版本号改为 rc 规则 |
+| 2026-12-13 | 0.1.1-rc01 | 移植 `PullToRefresh`（首页下拉重新检测激活状态）；试过 `GlassTopAppBar` 但标题不渲染，已回退并记录 |
 | 2026-12-12 | 0.1.1-rc01 | 尝试把两个子页迁到 `NavDisplay`（新增 `ui/nav/{NavKeys,SettingsIO,PillFeaturePage,StatusBarPage}`，加 kotlinx-serialization 插件，JVM target 17→21）：编译通过，但**导航栏点击失效**，已回退 MainActivity/两个 Activity，保留新增文件作为后续基础 |
 | 2026-12-12 | 0.1.1-rc01 | 导航栏参数化（IconWithSelectedLabel / 悬浮栏阴影与外侧留白）**导致导航项点不动**，已回退为最简调用；坑已记入「已知坑」 |
 | 2026-12-12 | 0.1.1-rc01 | 引入 `miuix-nav` + `miuix-glass`；导航栏按参考包 bdFun 的样式改：标准栏 `IconWithSelectedLabel` + 无分隔线，悬浮栏显式使用 `ShadowElevation` / `HorizontalOutSidePadding` |

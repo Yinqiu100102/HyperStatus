@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.PullToRefresh
+import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.TopAppBar
@@ -61,6 +63,8 @@ fun PageScaffold(
     actions: @Composable () -> Unit = {},
     pinned: (@Composable ColumnScope.() -> Unit)? = null,
     topGlow: Color? = null,
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
@@ -136,31 +140,48 @@ fun PageScaffold(
             // 底部额外留 150dp 可滑动空间，避免内容贴到底
             val bottomSpace = 150.dp
             val bottom = innerPadding.calculateBottomPadding() + extraBottomPadding + bottomSpace
-            if (pinned == null) {
-                PageList(
-                    state = listState,
-                    scrollBehavior = scrollBehavior,
-                    contentPadding = PaddingValues(
-                        top = innerPadding.calculateTopPadding(),
-                        bottom = bottom,
-                    ),
-                    content = content,
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = innerPadding.calculateTopPadding()),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    pinned()
+            val listBlock: @Composable () -> Unit = {
+                if (pinned == null) {
                     PageList(
                         state = listState,
                         scrollBehavior = scrollBehavior,
-                        contentPadding = PaddingValues(bottom = bottom),
+                        contentPadding = PaddingValues(
+                            top = innerPadding.calculateTopPadding(),
+                            bottom = bottom,
+                        ),
                         content = content,
                     )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = innerPadding.calculateTopPadding()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        pinned()
+                        PageList(
+                            state = listState,
+                            scrollBehavior = scrollBehavior,
+                            contentPadding = PaddingValues(bottom = bottom),
+                            content = content,
+                        )
+                    }
                 }
+            }
+
+            if (onRefresh != null) {
+                // 下拉刷新由 MiuiX 提供：指示器展开、旋转、完成回落都是库的动画
+                PullToRefresh(
+                    isRefreshing = refreshing,
+                    onRefresh = onRefresh,
+                    pullToRefreshState = rememberPullToRefreshState(),
+                    topAppBarScrollBehavior = scrollBehavior,
+                    refreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新", "刷新完成"),
+                ) {
+                    listBlock()
+                }
+            } else {
+                listBlock()
             }
         }
     }
