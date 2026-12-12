@@ -2,5 +2,7 @@
 <resources>
     <string-array name="xposedscope">
         <item>com.android.systemui</item>
+        <!-- 系统服务：状态栏跟随要在 WindowManager 侧拿 SurfaceControl，只在探测/开启时才生效 -->
+        <item>android</item>
     </string-array>
 </resources>

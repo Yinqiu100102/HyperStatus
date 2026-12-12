@@ -29,6 +29,8 @@ public final class Config {
     public static final String KEY_AF_PILL = "hidepill_af_pill";
     /** SystemUI 侧写入的动画跟随自检信息 */
     public static final String KEY_AF_DIAG = "hidepill_af_diag";
+    /** 系统服务（WindowManager）侧写入的只读探测结果 */
+    public static final String KEY_LEASH_DIAG = "hidepill_leash_diag";
 
     public static final int DEFAULT_AF_SCALE = 100;
     public static final int DEFAULT_AF_MOVE = 100;

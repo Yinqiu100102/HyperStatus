@@ -96,6 +96,7 @@ class AnimFollowActivity : ComponentActivity() {
         var moduleEnabled by remember { mutableStateOf(rdInt(Config.KEY_ENABLED, 1) != 0) }
         var hookActive by remember { mutableStateOf<Boolean?>(null) }
         var diag by remember { mutableStateOf<String?>(rdStr(Config.KEY_AF_DIAG)) }
+        var leashDiag by remember { mutableStateOf<String?>(rdStr(Config.KEY_LEASH_DIAG)) }
         var err by remember { mutableStateOf<String?>(null) }
 
         LaunchedEffect(resumeTick.intValue) {
@@ -106,6 +107,7 @@ class AnimFollowActivity : ComponentActivity() {
             pillFollow = rdInt(Config.KEY_AF_PILL, 1) != 0
             moduleEnabled = rdInt(Config.KEY_ENABLED, 1) != 0
             diag = rdStr(Config.KEY_AF_DIAG)
+            leashDiag = rdStr(Config.KEY_LEASH_DIAG)
             hookActive = withContext(Dispatchers.IO) {
                 HookStatus.probe(this@AnimFollowActivity, 1200L) == HookStatus.ACTIVE
             }
@@ -232,6 +234,28 @@ class AnimFollowActivity : ComponentActivity() {
                     BasicComponent(
                         title = "动画跟随自检（模块 ${BuildConfig.VERSION_NAME}）",
                         summary = diag ?: "还没有收到 SystemUI 上报（重启系统界面后生效）",
+                    )
+                    BasicComponent(
+                        title = "系统服务探测（WindowManager 侧）",
+                        summary = leashDiag
+                            ?: "还没有收到系统服务上报：要在 LSPosed 里把作用域加上「系统服务 / android」，"
+                            + "然后重启手机（system_server 只能重启才注入）",
+                    )
+                }
+            }
+
+            item {
+                Card(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 12.dp)
+                ) {
+                    BasicComponent(
+                        title = "系统服务探测怎么读",
+                        summary = "dc=1 抓到 DisplayContent、dp=1 抓到 DisplayPolicy、"
+                            + "sb=1 拿到状态栏 WindowState、sbSc=1 说明能拿到它的 SurfaceControl——"
+                            + "sbSc=1 就是下一步能做 leash 变换的前提。"
+                            + "stub=1 表示这台机器的 WM 里有 MIUI 的 BarFollowAnimationStub。",
                     )
                 }
             }

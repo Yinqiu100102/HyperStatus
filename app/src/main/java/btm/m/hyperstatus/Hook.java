@@ -26,6 +26,8 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class Hook implements IXposedHookLoadPackage {
 
     private static final String PKG_SYSTEMUI = "com.android.systemui";
+    /** system_server 的包名就是 android */
+    private static final String PKG_ANDROID = "android";
     private static final String CLS_HANDLE =
             "com.android.systemui.navigationbar.gestural.NavigationHandle";
     private static final String CLS_QS_HANDLE =
@@ -39,7 +41,19 @@ public class Hook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam == null || !PKG_SYSTEMUI.equals(lpparam.packageName)) return;
+        if (lpparam == null) return;
+
+        // 系统服务：只做只读探测（拿 DisplayContent/DisplayPolicy/状态栏 SurfaceControl）
+        if (PKG_ANDROID.equals(lpparam.packageName)) {
+            try {
+                LeashProbe.start(lpparam);
+            } catch (Throwable t) {
+                XLog.e("leash probe start", t);
+            }
+            return;
+        }
+
+        if (!PKG_SYSTEMUI.equals(lpparam.packageName)) return;
 
         XLog.i("loaded in " + lpparam.packageName + " sdk=" + Build.VERSION.SDK_INT
                 + " process=" + lpparam.processName);
