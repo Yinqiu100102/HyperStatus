@@ -1,0 +1,485 @@
+package btm.m.hyperstatus;
+
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.List;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+
+/**
+ * 状态栏跟随应用过渡动画（把 HyperBarFollow 4.6.x 的实现移植进本模块）。
+ *
+ * 原理（和 HBF 一致）：
+ *   系统原本只有导航栏会跟随应用窗口动画，状态栏不会。做法是给状态栏窗口的
+ *   SurfaceControl 做一份 **mirrorSurface 复制体**，把复制体挂到本次过渡的目标
+ *   Surface（应用窗口的 leash）上，同时把真实状态栏移出屏幕；过渡结束时再还原。
+ *
+ * 挂钩点（与 HBF 相同，都是 system_server 的 Transition 方法）：
+ *   Transition#handleLegacyRecentsStartBehavior(DisplayContent, TransitionInfo)  开
+ *   Transition#legacyRestoreNavigationBarFromApp()                                收
+ *
+ * 与 HBF 的差异：
+ *   - 不复制整套 nav 跟随，只做状态栏；
+ *   - 「最近任务」过渡（mRecentsDisplayId >= 0）整段跳过，避免状态栏被裁进卡片；
+ *   - 所有反射都包在 try/catch 里，任何一个环节失败就放弃本次跟随，
+ *     绝不让异常冒到 system_server（HBF 在这台机器上偶发重启就是这个原因）。
+ */
+public final class BarFollow {
+
+    private static final String CLS_TRANSITION = "com.android.server.wm.Transition";
+    private static final String CLS_DISPLAY_CONTENT = "com.android.server.wm.DisplayContent";
+    private static final String CLS_TRANSITION_INFO = "android.window.TransitionInfo";
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    private static ClassLoader sCl;
+    private static android.content.Context sCtx;
+    private static boolean sHooked;
+
+    /** 每个 display 一份复制体：{copy, original, displayId, lastLayer, posX, posY} */
+    private static final java.util.HashMap<Integer, Object[]> COPIES = new java.util.HashMap<>();
+    private static volatile Object sDc;
+    private static volatile Object sStatusWindow;
+    private static volatile Object sOriginal;
+    private static volatile int sLastLayer;
+    private static volatile int sPosX;
+    private static volatile int sPosY;
+    private static volatile Object sCopy;
+    private static volatile boolean sAttached;
+    private static volatile int sStartCount;
+    private static volatile int sRestoreCount;
+    private static volatile int sFailCount;
+    private static volatile String sLastErr = "-";
+    private static volatile String sLastInfo = "-";
+    private static volatile boolean sRecentsSkip;
+
+    private BarFollow() {
+    }
+
+    static void start(ClassLoader cl, android.content.Context ctx) {
+        sCl = cl;
+        sCtx = ctx != null ? ctx : currentApp();
+        if (sHooked) return;
+        try {
+            Class<?> tr = XposedHelpers.findClassIfExists(CLS_TRANSITION, cl);
+            Class<?> dc = XposedHelpers.findClassIfExists(CLS_DISPLAY_CONTENT, cl);
+            Class<?> ti = XposedHelpers.findClassIfExists(CLS_TRANSITION_INFO, cl);
+            if (tr == null || dc == null || ti == null) {
+                sLastErr = "class-missing tr=" + (tr != null) + " dc=" + (dc != null)
+                        + " ti=" + (ti != null);
+                XLog.i("barfollow: " + sLastErr);
+                return;
+            }
+            Method attach = null;
+            try {
+                attach = tr.getDeclaredMethod("handleLegacyRecentsStartBehavior", dc, ti);
+            } catch (Throwable ignored) {
+            }
+            if (attach != null) {
+                XposedBridge.hookMethod(attach, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param.args != null && param.args.length >= 2) {
+                                onStart(param.thisObject, param.args[0], param.args[1]);
+                            }
+                        } catch (Throwable t) {
+                            sFailCount++;
+                            sLastErr = "start:" + t.getClass().getSimpleName();
+                        }
+                    }
+                });
+            }
+            Method restore = null;
+            try {
+                restore = tr.getDeclaredMethod("legacyRestoreNavigationBarFromApp");
+            } catch (Throwable ignored) {
+            }
+            if (restore != null) {
+                XposedBridge.hookMethod(restore, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            doRestore("legacyRestore");
+                        } catch (Throwable t) {
+                            sFailCount++;
+                            sLastErr = "restore:" + t.getClass().getSimpleName();
+                        }
+                    }
+                });
+            }
+            sHooked = attach != null || restore != null;
+            XLog.i("barfollow hooked=" + sHooked + " attach=" + (attach != null)
+                    + " restore=" + (restore != null));
+        } catch (Throwable t) {
+            sLastErr = "hook:" + t.getClass().getSimpleName();
+            XLog.e("barfollow hook", t);
+        }
+    }
+
+    private static android.content.Context currentApp() {
+        try {
+            return android.app.AndroidAppHelper.currentApplication();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 开始一次跟随
+    // ------------------------------------------------------------------
+
+    private static void onStart(Object transition, Object dc, Object info) {
+        if (!enabled()) {
+            if (sAttached) doRestore("disabled");
+            return;
+        }
+        // 最近任务：App 会被裁进卡片，状态栏绝不能挂上去
+        int recentsId = intField(transition, "mRecentsDisplayId");
+        sRecentsSkip = recentsId >= 0;
+        if (sRecentsSkip) {
+            if (sAttached) doRestore("recents");
+            sLastInfo = "skip recents(" + recentsId + ")";
+            return;
+        }
+        if (!sHooked) return;
+
+        Object statusWindow = statusBarWindow(dc);
+        if (statusWindow == null) {
+            sLastErr = "no-status-window";
+            return;
+        }
+        Object statusSurface = call(statusWindow, "getSurfaceControl");
+        if (statusSurface == null) {
+            sLastErr = "no-status-surface";
+            return;
+        }
+        Object target = findTargetSurface(info);
+        if (target == null) {
+            sLastErr = "no-target-surface";
+            return;
+        }
+
+        Object frame = call(statusWindow, "getFrame");
+        sPosX = rectLeft(frame);
+        sPosY = rectTop(frame);
+        Object layerObj = call(statusWindow, "getLastLayer");
+        sLastLayer = layerObj instanceof Integer ? (Integer) layerObj : 0;
+
+        Object copy = obtainCopy(dc, statusSurface);
+        if (copy == null) {
+            sLastErr = "mirror-failed";
+            return;
+        }
+        sDc = dc;
+        sStatusWindow = statusWindow;
+        sOriginal = statusSurface;
+        sCopy = copy;
+
+        Object tx = call(dc, "getPendingTransaction");
+        if (tx == null) {
+            sLastErr = "no-pending-tx";
+            return;
+        }
+        try {
+            // 复制体挂到目标（应用窗口 leash），位置对齐真实状态栏
+            call(tx, "reparent", new Class<?>[]{android.view.SurfaceControl.class,
+                    android.view.SurfaceControl.class}, copy, target);
+            call(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
+                    float.class, float.class}, copy, (float) sPosX, (float) sPosY);
+            call(tx, "setLayer", new Class<?>[]{android.view.SurfaceControl.class, int.class},
+                    copy, sLastLayer + 1);
+            call(tx, "setAlpha", new Class<?>[]{android.view.SurfaceControl.class, float.class},
+                    copy, 1f);
+            // 真栏移出屏幕（同一个 WM 事务里提交，避免闪空帧）
+            call(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
+                    float.class, float.class}, statusSurface, -10000f, -10000f);
+            sAttached = true;
+            sStartCount++;
+            sLastErr = "-";
+            sLastInfo = "attached copy->leash layer=" + sLastLayer;
+            XLog.i("barfollow attach pos=" + sPosX + "," + sPosY + " layer=" + sLastLayer);
+            scheduleWatchdog();
+        } catch (Throwable t) {
+            sFailCount++;
+            sLastErr = "attach:" + t.getClass().getSimpleName();
+            XLog.e("barfollow attach", t);
+        }
+    }
+
+    /**
+     * 找状态栏窗口。本机实测 DisplayPolicy.getStatusBar() 会返回 null，
+     * 所以依次尝试：getStatusBar() → mStatusBar[0] → 在 DisplayContent 里
+     * 按窗口类型 2000（TYPE_STATUS_BAR）深搜。
+     */
+    private static Object statusBarWindow(Object dc) {
+        try {
+            Object policy = call(dc, "getDisplayPolicy");
+            if (policy != null) {
+                Object w = call(policy, "getStatusBar");
+                if (w != null) {
+                    sLastInfo = "sb=policy.getStatusBar";
+                    return w;
+                }
+                Object arr = field(policy, "mStatusBar");
+                if (arr instanceof Object[] && ((Object[]) arr).length > 0
+                        && ((Object[]) arr)[0] != null) {
+                    sLastInfo = "sb=mStatusBar[0]";
+                    return ((Object[]) arr)[0];
+                }
+            }
+            Object w = walkStatusWindow(dc, 0);
+            if (w != null) {
+                sLastInfo = "sb=walkType2000";
+                return w;
+            }
+            return null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Object walkStatusWindow(Object node, int depth) {
+        if (node == null || depth > 16) return null;
+        String cn = node.getClass().getName();
+        if (cn.contains("WindowState")) {
+            Object attrs = field(node, "mAttrs");
+            Object type = attrs == null ? null : field(attrs, "type");
+            if (type instanceof Integer && ((Integer) type) == 2000) return node;
+            return null;
+        }
+        Object children = call(node, "getChildren");
+        if (children == null) children = field(node, "mChildren");
+        if (children instanceof Iterable) {
+            for (Object ch : (Iterable<?>) children) {
+                Object hit = walkStatusWindow(ch, depth + 1);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    /** 从 TransitionInfo 里找「应用窗口的 leash」作为挂载目标 */
+    private static Object findTargetSurface(Object info) {
+        try {
+            Object changes = call(info, "getChanges");
+            if (!(changes instanceof List)) return null;
+            Object bestFallback = null;
+            for (Object c : (List<?>) changes) {
+                if (c == null) continue;
+                Object leash = call(c, "getLeash");
+                if (leash == null) leash = field(c, "mLeash");
+                if (leash == null) continue;
+                Object container = call(c, "getContainer");
+                // 跳过状态栏自己（容器类型 2000）
+                if (container != null && container.getClass().getName().contains("WindowState")) {
+                    Object attrs = field(container, "mAttrs");
+                    Object type = attrs == null ? null : field(attrs, "type");
+                    if (type instanceof Integer && ((Integer) type) == 2000) continue;
+                }
+                Object modeObj = call(c, "getMode");
+                int mode = modeObj instanceof Integer ? (Integer) modeObj : -1;
+                // 打开(1/3) 与 关闭(2/4) 都要跟随
+                if (mode == 1 || mode == 3 || mode == 2 || mode == 4) {
+                    return leash;
+                }
+                if (bestFallback == null) bestFallback = leash;
+            }
+            return bestFallback;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Object obtainCopy(Object dc, Object statusSurface) {
+        try {
+            int displayId = intField(dc, "mDisplayId");
+            Object[] rec = COPIES.get(displayId);
+            if (rec != null && rec[0] != null && rec[1] == statusSurface) {
+                return rec[0];
+            }
+            if (rec != null && rec[0] != null) {
+                // SystemUI 重启后原 surface 变了，旧复制体作废
+                try {
+                    Object tx = call(dc, "getPendingTransaction");
+                    if (tx != null) call(tx, "remove", new Class<?>[]{
+                            android.view.SurfaceControl.class}, rec[0]);
+                    call(rec[0], "release");
+                } catch (Throwable ignored) {
+                }
+                COPIES.remove(displayId);
+            }
+            Object mirror = createMirror(statusSurface);
+            if (mirror == null) return null;
+            COPIES.put(displayId, new Object[]{mirror, statusSurface});
+            XLog.i("barfollow copy created display=" + displayId);
+            return mirror;
+        } catch (Throwable t) {
+            sLastErr = "obtainCopy:" + t.getClass().getSimpleName();
+            return null;
+        }
+    }
+
+    @android.annotation.SuppressLint("BlockedPrivateApi")
+    private static Object createMirror(Object src) {
+        try {
+            Class<?> sc = Class.forName("android.view.SurfaceControl", false, sCl);
+            Method m = sc.getDeclaredMethod("mirrorSurface", sc);
+            m.setAccessible(true);
+            return m.invoke(null, src);
+        } catch (Throwable t) {
+            sLastErr = "mirror:" + t.getClass().getSimpleName();
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 收尾
+    // ------------------------------------------------------------------
+
+    private static void scheduleWatchdog() {
+        MAIN.removeCallbacksAndMessages(null);
+        MAIN.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (sAttached) doRestore("watchdog");
+            }
+        }, 1500L);
+    }
+
+    static void doRestore(String why) {
+        Object dc = sDc;
+        Object copy = sCopy;
+        Object original = sOriginal;
+        if (dc == null) return;
+        sAttached = false;
+        try {
+            Object tx = call(dc, "getPendingTransaction");
+            if (tx != null) {
+                if (copy != null) {
+                    // 复制体移出屏幕即可（保留下一次复用）
+                    call(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
+                            float.class, float.class}, copy, -10000f, -10000f);
+                }
+                if (original != null) {
+                    call(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
+                            float.class, float.class}, original, (float) sPosX, (float) sPosY);
+                    call(tx, "setLayer", new Class<?>[]{android.view.SurfaceControl.class, int.class},
+                            original, sLastLayer);
+                    call(tx, "setAlpha", new Class<?>[]{android.view.SurfaceControl.class,
+                            float.class}, original, 1f);
+                }
+            }
+            sRestoreCount++;
+            XLog.i("barfollow restore (" + why + ")");
+            // WM 可能在同一帧写回位置，稍后再确认一次
+            MAIN.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Object d = sDc;
+                        Object o = sOriginal;
+                        if (d == null || o == null) return;
+                        Object t = call(d, "getPendingTransaction");
+                        if (t == null) return;
+                        call(t, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
+                                float.class, float.class}, o, (float) sPosX, (float) sPosY);
+                        call(t, "setAlpha", new Class<?>[]{android.view.SurfaceControl.class,
+                                float.class}, o, 1f);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, 120L);
+        } catch (Throwable t) {
+            sFailCount++;
+            sLastErr = "restore:" + t.getClass().getSimpleName();
+            XLog.e("barfollow restore", t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 反射工具
+    // ------------------------------------------------------------------
+
+    private static Object call(Object target, String name, Class<?>[] sig, Object... args) {
+        if (target == null) return null;
+        try {
+            Method m = target.getClass().getMethod(name, sig);
+            return m.invoke(target, args);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Object call(Object target, String name) {
+        if (target == null) return null;
+        try {
+            Method m = target.getClass().getMethod(name);
+            return m.invoke(target);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Object field(Object target, String name) {
+        if (target == null) return null;
+        try {
+            Field f = null;
+            Class<?> k = target.getClass();
+            while (k != null && f == null) {
+                try {
+                    f = k.getDeclaredField(name);
+                } catch (NoSuchFieldException e) {
+                    k = k.getSuperclass();
+                }
+            }
+            if (f == null) return null;
+            f.setAccessible(true);
+            return f.get(target);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static int intField(Object target, String name) {
+        Object v = field(target, name);
+        return v instanceof Integer ? (Integer) v : -1;
+    }
+
+    private static int rectLeft(Object r) {
+        return r instanceof android.graphics.Rect ? ((android.graphics.Rect) r).left : 0;
+    }
+
+    private static int rectTop(Object r) {
+        return r instanceof android.graphics.Rect ? ((android.graphics.Rect) r).top : 0;
+    }
+
+    private static boolean enabled() {
+        if (sCtx == null) return true;
+        try {
+            return Settings.Global.getInt(sCtx.getContentResolver(),
+                    Config.KEY_AF_ENABLED, 0) != 0;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /** 自检串 */
+    static String summary() {
+        return "bfHook=" + (sHooked ? 1 : 0)
+                + " bfOn=" + (enabled() ? 1 : 0)
+                + " bfAttached=" + (sAttached ? 1 : 0)
+                + " bfStart=" + sStartCount
+                + " bfRestore=" + sRestoreCount
+                + " bfFail=" + sFailCount
+                + " bfErr=" + sLastErr
+                + " bfInfo=" + sLastInfo
+                + " bfRecents=" + (sRecentsSkip ? 1 : 0);
+    }
+}

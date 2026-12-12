@@ -87,6 +87,13 @@ public class Hook implements IXposedHookLoadPackage {
                             } catch (Throwable t) {
                                 XLog.e("hbf follow start", t);
                             }
+                            try {
+                                // 移植自 HyperBarFollow 的状态栏跟随（镜像复制方案）
+                                BarFollow.start(lpparam.classLoader,
+                                        (Context) param.thisObject);
+                            } catch (Throwable t) {
+                                XLog.e("bar follow start", t);
+                            }
                         }
                     });
             XLog.i("system server: waiting for Application.onCreate");

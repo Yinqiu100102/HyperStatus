@@ -1509,7 +1509,7 @@ public final class HbfFollow {
                 + " fail=" + sFail
                 + " err=" + sLastErr
                 + " info=" + sLastInfo
-                + " probe=" + sProbeInfo + " stub=" + sStubInfo + " miui=" + (sMiuiHooked ? 1 : 0)+ "/" + sMiuiReparent + "/" + sMiuiLeashCreate + "/" + sMiuiReset+ "/" + sMiuiLeashRemoved+ " sa=" + sLeashReparented + "/" + sLeashCreated + " " + sLeashInfo+ " tgt=" + sTargetSrc
+                + " probe=" + sProbeInfo + " stub=" + sStubInfo + " miui=" + (sMiuiHooked ? 1 : 0)+ "/" + sMiuiReparent + "/" + sMiuiLeashCreate + "/" + sMiuiReset+ "/" + sMiuiLeashRemoved+ " sa=" + sLeashReparented + "/" + sLeashCreated + " " + sLeashInfo+ " tgt=" + sTargetSrc + " | " + BarFollow.summary()
                 + " types=" + types;
     }
 
