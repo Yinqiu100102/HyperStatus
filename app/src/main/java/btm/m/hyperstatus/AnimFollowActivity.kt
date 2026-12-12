@@ -258,9 +258,10 @@ class AnimFollowActivity : ComponentActivity() {
                     )
                     BasicComponent(
                         title = "按 src / 计数定位",
-                        summary = "src=prog 进度通道已通；src=state 走 State 兜底；src=none 两条都没起。"
-                            + "start/prog 是回调次数，state 是每帧矩形数，frames 是真正做变换的帧数，"
-                            + "checked 是扫过的类数（很小说明扫描没跑）。",
+                        summary = "src=prog 系统真的在给逐帧数据；src=state 走 State 兜底；"
+                            + "src=self 系统不给帧、模块自己补的近似动画；src=none 都没起。"
+                            + "start/prog 是系统回调次数，state 是 State 构造次数，"
+                            + "self 是自驱次数，frames 是真正做变换的帧数。",
                     )
                 }
             }

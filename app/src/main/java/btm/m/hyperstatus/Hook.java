@@ -144,9 +144,17 @@ public class Hook implements IXposedHookLoadPackage {
                                 ActivityManager.RunningTaskInfo info =
                                         (ActivityManager.RunningTaskInfo) param.args[0];
                                 PillController.onTaskMoved(info);
-                                // 记录「刚切了应用」，给动画跟随时序兜底用
+                                // 把包名一起给跟随功能：它要判断是「打开」还是「回桌面关闭」
                                 try {
-                                    FollowAnim.onTaskMoved();
+                                    String pkg = null;
+                                    if (info != null) {
+                                        if (info.topActivity != null) {
+                                            pkg = info.topActivity.getPackageName();
+                                        } else if (info.baseActivity != null) {
+                                            pkg = info.baseActivity.getPackageName();
+                                        }
+                                    }
+                                    FollowAnim.onTaskMoved(pkg);
                                 } catch (Throwable t) {
                                     XLog.e("follow anim onTaskMoved", t);
                                 }

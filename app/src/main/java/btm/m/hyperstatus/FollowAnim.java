@@ -340,6 +340,99 @@ public final class FollowAnim {
         sTaskAt = System.currentTimeMillis();
     }
 
+    /**
+     * 新版入口：带上切换后的包名。
+     *
+     * ROM 侧不给逐帧数据时（本机实测 start=0 prog=0），就用这个信号自己驱动一段补间，
+     * 目标包是桌面算「关闭（卡片收回）」，否则算「打开（卡片外扩）」。
+     */
+    static void onTaskMoved(String pkg) {
+        sTaskAt = System.currentTimeMillis();
+        if (!sEnabled) return;
+        if (sProgCalls > 0) return;
+        boolean toHome;
+        try {
+            toHome = PillController.isHomePkg(pkg);
+        } catch (Throwable t) {
+            toHome = false;
+        }
+        startSelfDrive(toHome);
+    }
+
+    // ------------------------------------------------------------------
+    // 自驱近似：ROM 不给帧时自己补
+    // ------------------------------------------------------------------
+
+    private static volatile android.animation.ValueAnimator sSelfAnim;
+    private static volatile int sSelfCount;
+    private static volatile boolean sSelfClosing;
+    private static final long SELF_MS = 320L;
+    /** 卡片起始内缩比例（外扩从这个尺寸长到满屏） */
+    private static final float SELF_INSET = 0.18f;
+
+    private static void startSelfDrive(final boolean closing) {
+        MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    cancelSelfDrive();
+                    sSelfClosing = closing;
+                    sSelfCount++;
+                    sAnimating = true;
+                    sStartAt = System.currentTimeMillis();
+                    android.animation.ValueAnimator a =
+                            android.animation.ValueAnimator.ofFloat(0f, 1f);
+                    a.setDuration(SELF_MS);
+                    a.setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
+                    a.addUpdateListener(anim -> {
+                        try {
+                            applySelf((float) anim.getAnimatedValue());
+                        } catch (Throwable t) {
+                            XLog.e("af self update", t);
+                        }
+                    });
+                    a.addListener(new android.animation.AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(android.animation.Animator anim) {
+                            sAnimating = false;
+                            sSelfAnim = null;
+                            restore("self-end");
+                        }
+                    });
+                    sSelfAnim = a;
+                    a.start();
+                } catch (Throwable t) {
+                    XLog.e("af self start", t);
+                }
+            }
+        });
+    }
+
+    private static void cancelSelfDrive() {
+        android.animation.ValueAnimator a = sSelfAnim;
+        if (a != null) {
+            try {
+                a.cancel();
+            } catch (Throwable ignored) {
+            }
+            sSelfAnim = null;
+        }
+    }
+
+    private static void applySelf(float f) {
+        int sw = screenW();
+        int sh = screenH();
+        if (sw <= 0 || sh <= 0) return;
+        // 打开：卡片从 SELF_INSET 内缩长到满屏；关闭：反过来
+        float inset = sSelfClosing ? SELF_INSET * f : SELF_INSET * (1f - f);
+        int l = Math.round(sw * inset);
+        int t = Math.round(sh * inset);
+        int r = Math.round(sw * (1f - inset));
+        int b = Math.round(sh * (1f - inset));
+        float progress = sSelfClosing ? (1f - f) : f;
+        applyRect(l, t, r, b, true, progress);
+    }
+
     private static void onStart() {
         sStartCalls++;
         sAnimating = true;
@@ -389,10 +482,6 @@ public final class FollowAnim {
             restore("disabled");
             return;
         }
-        int sw = screenW();
-        int sh = screenH();
-        if (sw <= 0 || sh <= 0) return;
-
         int left = intField(state, "left", -1);
         int top = intField(state, "top", -1);
         int right = intField(state, "right", -1);
@@ -402,6 +491,20 @@ public final class FollowAnim {
             return;
         }
         boolean visible = boolField(state, "visible", true);
+        applyRect(left, top, right, bottom, visible, progress);
+    }
+
+    /** 所有变换最终都走这里：给定卡片矩形 + 进度，把状态栏/小横条挪过去 */
+    private static void applyRect(int left, int top, int right, int bottom,
+                                  boolean visible, float progress) {
+        if (!sEnabled) {
+            restore("disabled");
+            return;
+        }
+        int sw = screenW();
+        int sh = screenH();
+        if (sw <= 0 || sh <= 0) return;
+        if (right <= left || bottom <= top) return;
 
         float cardW = right - left;
         float cardH = bottom - top;
@@ -606,6 +709,7 @@ public final class FollowAnim {
             checked = CHECKED.size();
         }
         String src = sProgCalls > 0 ? "prog" : (sStateFrames > 0 ? "state" : "none");
+        if (sProgCalls == 0 && sSelfCount > 0) src = "self";
 
         // 把「卡在哪一层」直接写出来，省得反复试
         String hint;
@@ -613,8 +717,6 @@ public final class FollowAnim {
             hint = "boot-missing";
         } else if (hooks.isEmpty()) {
             hint = "no-hook";
-        } else if (sStartCalls == 0 && sProgCalls == 0) {
-            hint = "no-callback";
         } else if (!sEnabled) {
             hint = "off";
         } else if (sFrames == 0) {
@@ -631,6 +733,7 @@ public final class FollowAnim {
                 + " start=" + sStartCalls
                 + " prog=" + sProgCalls
                 + " state=" + sStateFrames
+                + " self=" + sSelfCount
                 + " frames=" + sFrames
                 + " p=" + String.format(Locale.US, "%.2f", sLastProgress)
                 + " rect=" + (sLastRect.isEmpty() ? "-" : sLastRect)

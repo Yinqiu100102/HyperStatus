@@ -112,6 +112,17 @@ public final class PillController {
         return out;
     }
 
+    /** 这个包名算不算桌面（跟随动画据此判断「打开」还是「关闭」） */
+    static boolean isHomePkg(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        if (HOME.contains(pkg)) return true;
+        // HOME 集合可能是空的（还没刷新过），退回内置判断
+        return "com.miui.home".equals(pkg)
+                || "com.android.launcher3".equals(pkg)
+                || pkg.endsWith(".launcher")
+                || pkg.contains("launcher");
+    }
+
     /** TaskStackChangeListener 回调（主线程），快路径 */
     static void onTaskMoved(ActivityManager.RunningTaskInfo info) {
         if (info == null) return;
