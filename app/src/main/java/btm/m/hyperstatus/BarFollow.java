@@ -236,15 +236,29 @@ public final class BarFollow {
             // 复制体挂到目标（应用窗口 leash），位置对齐真实状态栏
             call(tx, "reparent", new Class<?>[]{android.view.SurfaceControl.class,
                     android.view.SurfaceControl.class}, copy, target);
-            call(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
-                    float.class, float.class}, copy, (float) sPosX, (float) sPosY);
-            call(tx, "setLayer", new Class<?>[]{android.view.SurfaceControl.class, int.class},
-                    copy, sLastLayer + 1);
+            // 调试用纵向偏移：设了 hidepill_bf_debug_y 就按那个值摆放，
+            // 用来让用户肉眼判断「复制体到底有没有被挂到应用窗口上」。
+            int dbgY = sPosY;
+            try {
+                dbgY = Settings.Global.getInt(sCtx.getContentResolver(),
+                        "hidepill_bf_debug_y", sPosY);
+            } catch (Throwable ignored) {
+            }
+            // ★ 关键：mirrorSurface 出来的复制体默认是隐藏的，必须显式 show，
+            //   否则就是「真栏被移走 + 复制体不显示」= 打开/关闭时闪一下。
+            call(tx, "show", new Class<?>[]{android.view.SurfaceControl.class}, copy);
             call(tx, "setAlpha", new Class<?>[]{android.view.SurfaceControl.class, float.class},
                     copy, 1f);
+            // 层级用 HBF 同款最高层，位置固定 0,0（相对新父层，即应用窗口左上角）
+            call(tx, "setLayer", new Class<?>[]{android.view.SurfaceControl.class, int.class},
+                    copy, 0x7fffffff);
+            call(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
+                    float.class, float.class}, copy, 0f, 0f);
             // 真栏移出屏幕（同一个 WM 事务里提交，避免闪空帧）
             call(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
                     float.class, float.class}, statusSurface, -10000f, -10000f);
+            Object wm = field(dc, "mWmService");
+            if (wm != null) call(wm, "scheduleAnimationLocked");
             sAttached = true;
             sStartCount++;
             sLastErr = "-";
