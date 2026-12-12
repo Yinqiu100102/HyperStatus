@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
@@ -11,8 +11,8 @@ android {
         applicationId = "btm.m.hyperstatus"
         minSdk = 35
         targetSdk = 37
-        versionCode = 115
-        versionName = "0.4.1"
+        versionCode = 122
+        versionName = "0.6.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -20,7 +20,7 @@ android {
     }
 
     signingConfigs {
-        // 沿用 v1 的 debug 签名，保证可以覆盖升级、LSPosed 记录不失效
+        // 娌跨敤 v1 鐨?debug 绛惧悕锛屼繚璇佸彲浠ヨ鐩栧崌绾с€丩SPosed 璁板綍涓嶅け鏁?
         create("legacy") {
             storeFile = System.getenv("HYPERSTATUS_KEYSTORE")?.let { file(it) }
                 ?: rootProject.file("keystore/debug.keystore")
@@ -35,7 +35,7 @@ android {
             signingConfig = signingConfigs.findByName("legacy")
         }
         release {
-            // R8 混淆 + 资源压缩：dex 从 24MB 量级压到个位数
+            // R8 娣锋穯 + 璧勬簮鍘嬬缉锛歞ex 浠?24MB 閲忕骇鍘嬪埌涓綅鏁?
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -64,10 +64,10 @@ android {
 }
 
 dependencies {
-    // Xposed API 只参与编译，不打进 APK
+    // Xposed API 鍙弬涓庣紪璇戯紝涓嶆墦杩?APK
     compileOnly(files("libs/api-82.jar"))
 
-    // Miuix 0.9.5-rc05（0.9.5 最新的 rc，全部模块统一使用）
+    // Miuix 0.9.5-rc05锛?.9.5 鏈€鏂扮殑 rc锛屽叏閮ㄦā鍧楃粺涓€浣跨敤锛?
     val miuix = "0.9.5-rc05"
     implementation("top.yukonga.miuix.kmp:miuix-ui:$miuix")
     implementation("top.yukonga.miuix.kmp:miuix-preference:$miuix")
@@ -83,6 +83,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
 
-    // 只测纯逻辑（包名列表解析等），不依赖 Android framework
+    // 鍙祴绾€昏緫锛堝寘鍚嶅垪琛ㄨВ鏋愮瓑锛夛紝涓嶄緷璧?Android framework
     testImplementation("junit:junit:4.13.2")
 }

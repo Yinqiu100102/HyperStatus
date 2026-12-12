@@ -81,33 +81,25 @@ class AnimFollowActivity : ComponentActivity() {
     @Composable
     private fun AnimFollowScreen() {
         var enabled by remember { mutableStateOf(rdInt(Config.KEY_AF_ENABLED, 0) != 0) }
-        var scale by remember {
+        var alpha by remember {
             mutableIntStateOf(
-                rdInt(Config.KEY_AF_SCALE, Config.DEFAULT_AF_SCALE).coerceIn(0, 100)
+                rdInt(Config.KEY_HBF_ALPHA, Config.DEFAULT_HBF_ALPHA).coerceIn(0, 100)
             )
         }
-        var move by remember {
-            mutableIntStateOf(
-                rdInt(Config.KEY_AF_MOVE, Config.DEFAULT_AF_MOVE).coerceIn(0, 100)
-            )
+        var skipRecents by remember {
+            mutableStateOf(rdInt(Config.KEY_HBF_SKIP_RECENTS, 1) != 0)
         }
-        var alphaFollow by remember { mutableStateOf(rdInt(Config.KEY_AF_ALPHA, 1) != 0) }
-        var pillFollow by remember { mutableStateOf(rdInt(Config.KEY_AF_PILL, 1) != 0) }
         var moduleEnabled by remember { mutableStateOf(rdInt(Config.KEY_ENABLED, 1) != 0) }
         var hookActive by remember { mutableStateOf<Boolean?>(null) }
         var diag by remember { mutableStateOf<String?>(rdStr(Config.KEY_AF_DIAG)) }
-        var leashDiag by remember { mutableStateOf<String?>(rdStr(Config.KEY_LEASH_DIAG)) }
         var err by remember { mutableStateOf<String?>(null) }
 
         LaunchedEffect(resumeTick.intValue) {
             enabled = rdInt(Config.KEY_AF_ENABLED, 0) != 0
-            scale = rdInt(Config.KEY_AF_SCALE, Config.DEFAULT_AF_SCALE).coerceIn(0, 100)
-            move = rdInt(Config.KEY_AF_MOVE, Config.DEFAULT_AF_MOVE).coerceIn(0, 100)
-            alphaFollow = rdInt(Config.KEY_AF_ALPHA, 1) != 0
-            pillFollow = rdInt(Config.KEY_AF_PILL, 1) != 0
+            alpha = rdInt(Config.KEY_HBF_ALPHA, Config.DEFAULT_HBF_ALPHA).coerceIn(0, 100)
+            skipRecents = rdInt(Config.KEY_HBF_SKIP_RECENTS, 1) != 0
             moduleEnabled = rdInt(Config.KEY_ENABLED, 1) != 0
             diag = rdStr(Config.KEY_AF_DIAG)
-            leashDiag = rdStr(Config.KEY_LEASH_DIAG)
             hookActive = withContext(Dispatchers.IO) {
                 HookStatus.probe(this@AnimFollowActivity, 1200L) == HookStatus.ACTIVE
             }
@@ -165,59 +157,31 @@ class AnimFollowActivity : ComponentActivity() {
                             .padding(bottom = 12.dp)
                     ) {
                         SliderPreference(
-                            value = scale.toFloat(),
-                            onValueChange = { scale = it.toInt().coerceIn(0, 100) },
-                            onValueChangeFinished = { err = wrInt(Config.KEY_AF_SCALE, scale) },
-                            title = "缩放跟随",
+                            value = alpha.toFloat(),
+                            onValueChange = { alpha = it.toInt().coerceIn(0, 100) },
+                            onValueChangeFinished = { err = wrInt(Config.KEY_HBF_ALPHA, alpha) },
+                            title = "跟随时不透明度",
                             enabled = hookActive != false && moduleEnabled,
                             summary = when {
-                                scale == 0 -> "不缩放，只做位移"
-                                scale == 100 -> "完全缩放到应用卡片大小"
-                                else -> "按卡片的 $scale% 尺寸缩放"
+                                alpha == 100 -> "跟随期间状态栏完全不透明"
+                                alpha == 0 -> "跟随期间状态栏完全透明（看不见）"
+                                else -> "跟随期间状态栏保持 $alpha% 不透明度"
                             },
-                            valueText = "$scale%",
-                            valueRange = 0f..100f,
-                        )
-                        SliderPreference(
-                            value = move.toFloat(),
-                            onValueChange = { move = it.toInt().coerceIn(0, 100) },
-                            onValueChangeFinished = { err = wrInt(Config.KEY_AF_MOVE, move) },
-                            title = "位移跟随",
-                            enabled = hookActive != false && moduleEnabled,
-                            summary = when {
-                                move == 0 -> "不位移"
-                                move == 100 -> "完全跟随卡片中心"
-                                else -> "跟随卡片位置的 $move%"
-                            },
-                            valueText = "$move%",
+                            valueText = "$alpha%",
                             valueRange = 0f..100f,
                         )
                         SwitchPreference(
-                            checked = alphaFollow,
+                            checked = skipRecents,
                             onCheckedChange = { v ->
-                                alphaFollow = v
-                                err = wrInt(Config.KEY_AF_ALPHA, if (v) 1 else 0)
+                                skipRecents = v
+                                err = wrInt(Config.KEY_HBF_SKIP_RECENTS, if (v) 1 else 0)
                             },
-                            title = "跟随淡入淡出",
+                            title = "最近任务不做跟随",
                             enabled = hookActive != false && moduleEnabled,
-                            summary = if (alphaFollow) {
-                                "状态栏内容跟着动画进度淡入淡出"
+                            summary = if (skipRecents) {
+                                "进/出最近任务时不动状态栏，避免卡片上带出状态栏图标"
                             } else {
-                                "只做缩放位移，不改变不透明度"
-                            },
-                        )
-                        SwitchPreference(
-                            checked = pillFollow,
-                            onCheckedChange = { v ->
-                                pillFollow = v
-                                err = wrInt(Config.KEY_AF_PILL, if (v) 1 else 0)
-                            },
-                            title = "小横条一起跟随",
-                            enabled = hookActive != false && moduleEnabled,
-                            summary = if (pillFollow) {
-                                "底部手势小横条跟状态栏走同一套变换"
-                            } else {
-                                "只让状态栏跟随，小横条保持原位"
+                                "最近任务也跟随（可能出现卡片带上状态栏的问题）"
                             },
                         )
                     }
@@ -232,15 +196,9 @@ class AnimFollowActivity : ComponentActivity() {
                         .padding(bottom = 12.dp)
                 ) {
                     BasicComponent(
-                        title = "SystemUI 侧 canvas 方案（已删除）",
-                        summary = "0.4.1 已把 canvas 那套自驱删干净：4.0 的状态栏不参与那段动画，"
-                            + "改它自己的绘制只会和 system_server 侧打架，就是之前「瞎动」的原因。"
-                            + "现在只保留下面这一条 leash 方案。",
-                    )
-                    BasicComponent(
-                        title = "系统服务跟随（模块 ${BuildConfig.VERSION_NAME}）",
-                        summary = leashDiag
-                            ?: "还没有收到系统服务上报：要在 LSPosed 里把作用域加上「系统服务 / android」，"
+                        title = "状态栏跟随自检（模块 ${BuildConfig.VERSION_NAME}）",
+                        summary = diag
+                            ?: "还没收到 system_server 上报：要把作用域加上「系统服务 / android」，"
                             + "然后重启手机（system_server 只能重启才注入）",
                     )
                 }
@@ -253,11 +211,10 @@ class AnimFollowActivity : ComponentActivity() {
                         .padding(bottom = 12.dp)
                 ) {
                     BasicComponent(
-                        title = "系统服务探测怎么读",
-                        summary = "dc=1 抓到 DisplayContent、dp=1 抓到 DisplayPolicy、"
-                            + "sb=1 拿到状态栏 WindowState、sbSc=1 说明能拿到它的 SurfaceControl——"
-                            + "sbSc=1 就是下一步能做 leash 变换的前提。"
-                            + "stub=1 表示这台机器的 WM 里有 MIUI 的 BarFollowAnimationStub。",
+                        title = "自检怎么读",
+                        summary = "hook=1 表示 Transition 钩子挂上了；start 是重挂状态栏的次数；"
+                            + "restore 是挂回原处的次数；fail 是失败次数，err 会写失败原因"
+                            + "（no-sb 没拿到状态栏 surface、no-app 没拿到应用 leash、no-info 没拿到 TransitionInfo）。",
                     )
                 }
             }

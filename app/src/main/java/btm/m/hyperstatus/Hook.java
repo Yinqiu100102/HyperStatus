@@ -43,18 +43,9 @@ public class Hook implements IXposedHookLoadPackage {
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (lpparam == null) return;
 
-        // 系统服务：只做只读探测（拿 DisplayContent/DisplayPolicy/状态栏 SurfaceControl）
+        // 系统服务：状态栏跟随（移植 HBF 4.4.2 的 reparent 方案）
         if (PKG_ANDROID.equals(lpparam.packageName)) {
-            try {
-                LeashProbe.start(lpparam);
-            } catch (Throwable t) {
-                XLog.e("leash probe start", t);
-            }
-            try {
-                LeashFollow.start(LeashProbe.ctx(), lpparam.classLoader);
-            } catch (Throwable t) {
-                XLog.e("leash follow start", t);
-            }
+            hookSystemServer(lpparam);
             return;
         }
 
@@ -67,6 +58,41 @@ public class Hook implements IXposedHookLoadPackage {
         hookOnDraw(lpparam, CLS_QS_HANDLE);
         hookTaskStackListener(lpparam);
         hookContextForConfig(lpparam);
+    }
+
+    /**
+     * system_server 侧的入口。
+     *
+     * 关键：**不能**在 handleLoadPackage 里直接干活，也不要碰 ActivityThread.systemMain()。
+     * 那个时机 system_server 还在 startOtherServices / installSystemProviders，
+     * 任何提前建 ActivityThread 的行为都会让 provider 安装失败、system_server 崩溃重启。
+     * 所以等 Application.onCreate —— 那时启动序列已经走完，拿到的也是真正的系统 Context。
+     */
+    private void hookSystemServer(final XC_LoadPackage.LoadPackageParam lpparam) {
+        // 1) 尽早抓 DisplayContent 实例（晚了就抓不到了）
+        try {
+            HbfFollow.hookDisplayContentEarly(lpparam.classLoader);
+        } catch (Throwable t) {
+            XLog.e("hbf early dc", t);
+        }
+        // 2) 真正的启动放到 Application.onCreate：那时启动序列已走完，拿到的是系统 Context
+        try {
+            XposedHelpers.findAndHookMethod("android.app.Application", lpparam.classLoader,
+                    "onCreate", new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                HbfFollow.start(lpparam.classLoader,
+                                        (Context) param.thisObject);
+                            } catch (Throwable t) {
+                                XLog.e("hbf follow start", t);
+                            }
+                        }
+                    });
+            XLog.i("system server: waiting for Application.onCreate");
+        } catch (Throwable t) {
+            XLog.e("hook system server", t);
+        }
     }
 
     private void hookOnDraw(XC_LoadPackage.LoadPackageParam lpparam, String className) {

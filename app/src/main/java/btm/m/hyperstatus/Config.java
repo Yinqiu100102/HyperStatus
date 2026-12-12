@@ -32,6 +32,12 @@ public final class Config {
     /** 系统服务（WindowManager）侧写入的只读探测结果 */
     public static final String KEY_LEASH_DIAG = "hidepill_leash_diag";
 
+    /** 状态栏跟随时的不透明度，0~100（跟随时状态栏整体 alpha） */
+    public static final String KEY_HBF_ALPHA = "hidepill_hbf_alpha";
+    /** 1 = 最近任务转场不做跟随（避免卡片带上状态栏） */
+    public static final String KEY_HBF_SKIP_RECENTS = "hidepill_hbf_skip_recents";
+    public static final int DEFAULT_HBF_ALPHA = 100;
+
     public static final int DEFAULT_AF_SCALE = 100;
     public static final int DEFAULT_AF_MOVE = 100;
     public static final String DEFAULT_PKGS = "com.miui.home";
