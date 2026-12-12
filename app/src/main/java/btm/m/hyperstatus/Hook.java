@@ -69,26 +69,16 @@ public class Hook implements IXposedHookLoadPackage {
      * 所以等 Application.onCreate —— 那时启动序列已经走完，拿到的也是真正的系统 Context。
      */
     private void hookSystemServer(final XC_LoadPackage.LoadPackageParam lpparam) {
-        // 1) 尽早抓 DisplayContent 实例（晚了就抓不到了）
-        try {
-            HbfFollow.hookDisplayContentEarly(lpparam.classLoader);
-        } catch (Throwable t) {
-            XLog.e("hbf early dc", t);
-        }
-        // 2) 真正的启动放到 Application.onCreate：那时启动序列已走完，拿到的是系统 Context
+        // 状态栏跟随（移植自 HyperBarFollow 的镜像复制方案）。
+        // 启动放到 Application.onCreate：那时启动序列已走完，拿到的是真正的系统 Context。
+        // 绝不能在更早的时机调 ActivityThread.systemMain()——那会让 provider 安装失败、
+        // system_server 无限崩溃重启。
         try {
             XposedHelpers.findAndHookMethod("android.app.Application", lpparam.classLoader,
                     "onCreate", new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             try {
-                                HbfFollow.start(lpparam.classLoader,
-                                        (Context) param.thisObject);
-                            } catch (Throwable t) {
-                                XLog.e("hbf follow start", t);
-                            }
-                            try {
-                                // 移植自 HyperBarFollow 的状态栏跟随（镜像复制方案）
                                 BarFollow.start(lpparam.classLoader,
                                         (Context) param.thisObject);
                             } catch (Throwable t) {

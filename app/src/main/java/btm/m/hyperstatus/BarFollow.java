@@ -117,9 +117,31 @@ public final class BarFollow {
             sHooked = attach != null || restore != null;
             XLog.i("barfollow hooked=" + sHooked + " attach=" + (attach != null)
                     + " restore=" + (restore != null));
+            startDiagLoop();
         } catch (Throwable t) {
             sLastErr = "hook:" + t.getClass().getSimpleName();
             XLog.e("barfollow hook", t);
+        }
+    }
+
+    /** 周期性把自检串写进 Settings.Global，方便 adb 直接读 */
+    private static void startDiagLoop() {
+        final Runnable r = new Runnable() {
+            @Override
+            public void run() {
+                writeDiag();
+                MAIN.postDelayed(this, 1500L);
+            }
+        };
+        MAIN.postDelayed(r, 1000L);
+    }
+
+    private static void writeDiag() {
+        if (sCtx == null) return;
+        try {
+            Settings.Global.putString(sCtx.getContentResolver(),
+                    Config.KEY_AF_DIAG, summary());
+        } catch (Throwable ignored) {
         }
     }
 
@@ -150,27 +172,43 @@ public final class BarFollow {
         }
         if (!sHooked) return;
 
+        // 首选：MIUI 自己 BarFollowAnimationImpl.getStatusBarSurfaceControl()。
+        // services.jar 里的 BarFollowAnimationStub 是空桩，但运行时 getInstance()
+        // 返回的是 miui-services.jar 里的真实现，它能直接给出状态栏 SurfaceControl。
+        Object statusSurface = stubStatusBarSurface();
+        int posX = 0;
+        int posY = 0;
+        int layer = 0x7ffffff0;
         Object statusWindow = statusBarWindow(dc);
-        if (statusWindow == null) {
-            sLastErr = "no-status-window";
-            return;
+        if (statusWindow != null) {
+            if (statusSurface == null) {
+                statusSurface = call(statusWindow, "getSurfaceControl");
+                if (statusSurface != null) sLastInfo = "sb=window.surface";
+            }
+            Object frame = call(statusWindow, "getFrame");
+            posX = rectLeft(frame);
+            posY = rectTop(frame);
+            Object layerObj = call(statusWindow, "getLastLayer");
+            if (layerObj instanceof Integer) layer = ((Integer) layerObj) + 1;
         }
-        Object statusSurface = call(statusWindow, "getSurfaceControl");
         if (statusSurface == null) {
-            sLastErr = "no-status-surface";
+            if (sLastErr == null || !sLastErr.startsWith("no-sb")) {
+                sLastErr = "no-status-surface";
+            }
+            XLog.i("barfollow " + sLastErr + " " + sLastInfo);
             return;
         }
+        if (statusWindow == null) sLastInfo = "sb=stubSurface";
         Object target = findTargetSurface(info);
         if (target == null) {
             sLastErr = "no-target-surface";
             return;
         }
 
-        Object frame = call(statusWindow, "getFrame");
-        sPosX = rectLeft(frame);
-        sPosY = rectTop(frame);
-        Object layerObj = call(statusWindow, "getLastLayer");
-        sLastLayer = layerObj instanceof Integer ? (Integer) layerObj : 0;
+        XLog.i("barfollow statusWindow ok " + sLastInfo);
+        sPosX = posX;
+        sPosY = posY;
+        sLastLayer = layer;
 
         Object copy = obtainCopy(dc, statusSurface);
         if (copy == null) {
@@ -221,23 +259,96 @@ public final class BarFollow {
     private static Object statusBarWindow(Object dc) {
         try {
             Object policy = call(dc, "getDisplayPolicy");
+            if (policy == null) policy = field(dc, "mPolicy");
             if (policy != null) {
                 Object w = call(policy, "getStatusBar");
                 if (w != null) {
                     sLastInfo = "sb=policy.getStatusBar";
                     return w;
                 }
+                // 本机实测 mStatusBar[0] 可能为 null（SystemUI 还没把状态栏窗口加进来），
+                // 所以遍历整个数组取第一个非 null 的。
                 Object arr = field(policy, "mStatusBar");
-                if (arr instanceof Object[] && ((Object[]) arr).length > 0
-                        && ((Object[]) arr)[0] != null) {
-                    sLastInfo = "sb=mStatusBar[0]";
-                    return ((Object[]) arr)[0];
+                if (arr instanceof Object[]) {
+                    Object[] a = (Object[]) arr;
+                    for (int i = 0; i < a.length; i++) {
+                        if (a[i] != null) {
+                            sLastInfo = "sb=mStatusBar[" + i + "]/" + a.length;
+                            return a[i];
+                        }
+                    }
                 }
             }
-            Object w = walkStatusWindow(dc, 0);
+            // 本机实测 DisplayPolicy.mStatusBar[0..2] 全为 null，
+            // 所以直接扫 WindowManagerService.mWindowMap 找 type==2000 的窗口。
+            Object w = statusWindowFromWmMap(dc);
+            if (w != null) {
+                sLastInfo = "sb=windowMap";
+                return w;
+            }
+            w = walkStatusWindow(dc, 0);
             if (w != null) {
                 sLastInfo = "sb=walkType2000";
                 return w;
+            }
+            // 记录到底哪一级失败，便于定位
+            Object arr2 = policy == null ? null : field(policy, "mStatusBar");
+            int arrLen = arr2 instanceof Object[] ? ((Object[]) arr2).length : -1;
+            Object first = null;
+            if (arr2 instanceof Object[]) {
+                Object[] a2 = (Object[]) arr2;
+                for (int i = 0; i < a2.length; i++) {
+                    if (a2[i] != null) {
+                        first = a2[i];
+                        break;
+                    }
+                }
+            }
+            Object children = call(dc, "getChildren");
+            sLastErr = "no-sb(pol=" + (policy != null)
+                    + ",arr=" + arrLen
+                    + ",first=" + (first != null)
+                    + ",kids=" + (children != null)
+                    + ",mc=" + (field(dc, "mChildren") != null) + ")";
+            return null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 通过 MIUI 真实现拿状态栏 SurfaceControl（本机唯一稳定的来源） */
+    private static Object stubStatusBarSurface() {
+        try {
+            Class<?> stub = Class.forName("com.android.server.wm.BarFollowAnimationStub", false, sCl);
+            Method get = stub.getDeclaredMethod("getInstance");
+            get.setAccessible(true);
+            Object impl = get.invoke(null);
+            if (impl == null) return null;
+            Object sc = call(impl, "getStatusBarSurfaceControl");
+            if (sc != null) {
+                sLastInfo = "sb=impl." + impl.getClass().getSimpleName();
+            }
+            return sc;
+        } catch (Throwable t) {
+            sLastErr = "stub:" + t.getClass().getSimpleName();
+            return null;
+        }
+    }
+
+    /** 从 WMS.mWindowMap 里按窗口类型 2000 找状态栏窗口 */
+    private static Object statusWindowFromWmMap(Object dc) {
+        try {
+            Object wm = field(dc, "mWmService");
+            if (wm == null) return null;
+            Object map = field(wm, "mWindowMap");
+            if (!(map instanceof java.util.Map)) return null;
+            for (Object v : ((java.util.Map<?, ?>) map).values()) {
+                if (v == null) continue;
+                Object attrs = field(v, "mAttrs");
+                Object type = attrs == null ? null : field(attrs, "type");
+                if (type instanceof Integer && ((Integer) type) == 2000) {
+                    return v;
+                }
             }
             return null;
         } catch (Throwable t) {
@@ -254,8 +365,8 @@ public final class BarFollow {
             if (type instanceof Integer && ((Integer) type) == 2000) return node;
             return null;
         }
-        Object children = call(node, "getChildren");
-        if (children == null) children = field(node, "mChildren");
+        Object children = field(node, "mChildren");
+        if (children == null) children = call(node, "getChildren");
         if (children instanceof Iterable) {
             for (Object ch : (Iterable<?>) children) {
                 Object hit = walkStatusWindow(ch, depth + 1);
@@ -422,9 +533,23 @@ public final class BarFollow {
         try {
             Method m = target.getClass().getMethod(name);
             return m.invoke(target);
-        } catch (Throwable t) {
-            return null;
+        } catch (Throwable ignored) {
         }
+        // 私有方法：往上找 declared 再放开访问权限
+        try {
+            Class<?> k = target.getClass();
+            while (k != null) {
+                try {
+                    Method m = k.getDeclaredMethod(name);
+                    m.setAccessible(true);
+                    return m.invoke(target);
+                } catch (NoSuchMethodException e) {
+                    k = k.getSuperclass();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static Object field(Object target, String name) {

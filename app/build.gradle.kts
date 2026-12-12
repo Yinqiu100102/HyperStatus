@@ -11,8 +11,8 @@ android {
         applicationId = "btm.m.hyperstatus"
         minSdk = 35
         targetSdk = 37
-        versionCode = 130
-        versionName = "0.8.0"
+        versionCode = 131
+        versionName = "0.8.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
