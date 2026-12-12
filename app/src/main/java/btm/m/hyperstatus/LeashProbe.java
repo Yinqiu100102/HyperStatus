@@ -41,6 +41,9 @@ public final class LeashProbe {
     private static volatile boolean sHooked;
     private static volatile boolean sWarned;
     private static volatile String sDiag = "";
+    /** 状态栏窗口是从哪条路找到的：policy / type / - */
+    private static volatile String sSbSrc = "-";
+    private static volatile String sNavSrc = "-";
 
     private static final Runnable POLL = new Runnable() {
         @Override
@@ -187,6 +190,75 @@ public final class LeashProbe {
         return null;
     }
 
+    // ------------------------------------------------------------------
+    // 4.0 兜底：不依赖 DisplayPolicy 字段，直接在 WindowContainer 树里
+    // 按窗口类型找（TYPE_STATUS_BAR=2000 / TYPE_NAVIGATION_BAR=2013）
+    // ------------------------------------------------------------------
+
+    private static Object findByWindowType(int type) {
+        Object dc = sDisplayContent;
+        if (dc == null) return null;
+        return walkForType(dc, type, 0);
+    }
+
+    private static Object walkForType(Object node, int type, int depth) {
+        if (node == null || depth > 14) return null;
+        try {
+            String cn = node.getClass().getName();
+            if (cn.contains("WindowState")) {
+                Object attrs = fieldAny(node, "mAttrs");
+                Object t = attrs == null ? null : fieldAny(attrs, "type");
+                if (t instanceof Integer && ((Integer) t) == type) return node;
+            }
+        } catch (Throwable ignored) {
+        }
+        Object children = null;
+        try {
+            Method m = node.getClass().getMethod("getChildren");
+            children = m.invoke(node);
+        } catch (Throwable ignored) {
+        }
+        if (children == null) children = fieldAny(node, "mChildren");
+        if (children instanceof Iterable) {
+            for (Object child : (Iterable<?>) children) {
+                Object hit = walkForType(child, type, depth + 1);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    /** 状态栏 WindowState：先走 DisplayPolicy，再按窗口类型兜底 */
+    private static Object statusBarWindow() {
+        Object sb = windowState("mStatusBar");
+        if (sb != null) {
+            sSbSrc = "policy";
+            return sb;
+        }
+        Object byType = findByWindowType(2000);
+        if (byType != null) {
+            sSbSrc = "type";
+            return byType;
+        }
+        if (!"policy".equals(sSbSrc)) sSbSrc = "-";
+        return null;
+    }
+
+    private static Object navigationBarWindow() {
+        Object nav = windowState("mNavigationBar");
+        if (nav != null) {
+            sNavSrc = "policy";
+            return nav;
+        }
+        Object byType = findByWindowType(2013);
+        if (byType != null) {
+            sNavSrc = "type";
+            return byType;
+        }
+        if (!"policy".equals(sNavSrc)) sNavSrc = "-";
+        return null;
+    }
+
     /** WindowState → SurfaceControl（只读，无副作用） */
     private static Object surfaceOf(Object ws) {
         if (ws == null) return null;
@@ -239,8 +311,8 @@ public final class LeashProbe {
             return;
         }
         Object dp = policy();
-        Object sb = windowState("mStatusBar");
-        Object nav = windowState("mNavigationBar");
+        Object sb = statusBarWindow();
+        Object nav = navigationBarWindow();
         Object sbSc = surfaceOf(sb);
         Object navSc = surfaceOf(nav);
 
@@ -248,8 +320,8 @@ public final class LeashProbe {
                 + " hooked=" + (sHooked ? 1 : 0)
                 + " dc=" + (sDisplayContent != null ? 1 : 0)
                 + " dp=" + (dp != null ? 1 : 0)
-                + " sb=" + (sb != null ? 1 : 0)
-                + " nav=" + (nav != null ? 1 : 0)
+                + " sb=" + (sb != null ? 1 : 0) + "@" + sSbSrc
+                + " nav=" + (nav != null ? 1 : 0) + "@" + sNavSrc
                 + " sbSc=" + (sbSc != null ? 1 : 0)
                 + " navSc=" + (navSc != null ? 1 : 0)
                 + " sbFrame=" + frameOf(sb)
