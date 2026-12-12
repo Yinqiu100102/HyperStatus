@@ -60,6 +60,30 @@ public final class FollowAnim {
             "com.android.systemui.animation.LaunchAnimator$State",
     };
 
+    /**
+     * 真正画到屏幕上的那几个 View。
+     *
+     * 注意：不能只改 View 的 scale/translation——WindowRootView 这类场景化容器每帧布局都会
+     * 把自己的变换重设回 1，改属性会被覆盖掉。所以走 Canvas 级变换（save/scale/translate），
+     * 在 draw 里做，谁也覆盖不了。
+     */
+    private static final String[] CANVAS_CLASSES = {
+            "com.android.systemui.statusbar.phone.MiuiPhoneStatusBarView",
+            "com.android.systemui.statusbar.phone.PhoneStatusBarView",
+            "com.android.systemui.statusbar.window.StatusBarWindowView",
+            "com.android.systemui.scene.ui.view.WindowRootView",
+            "com.android.systemui.navigationbar.gestural.NavigationHandle",
+            "com.android.systemui.navigationbar.gestural.QuickswitchOrientedNavHandle",
+    };
+
+    /** 类名里带这些词的，都试着挂 Canvas 变换 */
+    private static final String[] CANVAS_TOKENS = {
+            "PhoneStatusBarView",
+            "StatusBarWindowView",
+            "WindowRootView",
+            "NavigationHandle",
+    };
+
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final long POLL_MS = 500L;
     private static final long SCAN_BUDGET_MS = 180_000L;
@@ -89,6 +113,17 @@ public final class FollowAnim {
 
     private static volatile View sSyncView;
     private static volatile View sContainer;
+
+    /** Canvas 级变换：正在生效的值，draw 里读它 */
+    private static volatile boolean sCanvasActive;
+    private static volatile float sCurSx = 1f;
+    private static volatile float sCurSy = 1f;
+    private static volatile float sCurTx;
+    private static volatile float sCurTy;
+    private static volatile float sCurPivotX;
+    private static volatile float sCurPivotY;
+    private static volatile int sCanvasDraws;
+    private static volatile int sCanvasHooks;
 
     private static final Set<String> HOOKED = new LinkedHashSet<>();
     private static final Set<String> CHECKED = new LinkedHashSet<>();
@@ -157,6 +192,19 @@ public final class FollowAnim {
             } catch (Throwable ignored) {
             }
         }
+        // 真正画到屏幕上的 View：Canvas 变换挂这里
+        int canvasFound = 0;
+        for (String name : CANVAS_CLASSES) {
+            try {
+                Class<?> c = XposedHelpers.findClassIfExists(name, cl);
+                if (c != null) {
+                    canvasFound++;
+                    hookCanvas(c);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        find.append(" canvas=").append(canvasFound);
         sFind = find.toString();
         hookClassScan();
         MAIN.removeCallbacks(POLL);
@@ -202,7 +250,17 @@ public final class FollowAnim {
                             return;
                         }
                         // Animator 内部的 State 数据类：名字里带 $State，且外层是 Animator
-                        if (n.contains("Animator$State")) hookStateClass(c);
+                        if (n.contains("Animator$State")) {
+                            hookStateClass(c);
+                            return;
+                        }
+                        // 画状态栏/小横条的 View，按名字特征挂 Canvas 变换
+                        for (String token : CANVAS_TOKENS) {
+                            if (n.contains(token)) {
+                                hookCanvas(c);
+                                return;
+                            }
+                        }
                     } catch (Throwable ignored) {
                     }
                 }
@@ -264,8 +322,85 @@ public final class FollowAnim {
         hookAfter(c, "apply", cb);
     }
 
-    /** State 数据类：每帧都 new 一个，构造完就拿来当一帧矩形 */
-    private static void hookStateClass(Class<?> c) {
+    // ------------------------------------------------------------------
+    // Canvas 级变换：只有它不会被容器每帧重置掉
+    // ------------------------------------------------------------------
+
+    private static void hookCanvas(Class<?> c) {
+        if (c == null || c.isInterface()) return;
+        String n = c.getName();
+        if (n == null) return;
+        boolean matched = false;
+        for (String token : CANVAS_TOKENS) {
+            if (n.contains(token)) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) return;
+        synchronized (HOOKED) {
+            if (HOOKED.contains(n)) return;
+            HOOKED.add(n);
+        }
+        CanvasHook hook = new CanvasHook();
+        int before = sCanvasHooks;
+        hookCanvasMethod(c, "draw", hook);
+        hookCanvasMethod(c, "dispatchDraw", hook);
+        // NavigationHandle 这类是覆写 onDraw 画胶囊的，draw 上挂不到
+        hookCanvasMethod(c, "onDraw", hook);
+        if (sCanvasHooks > before) XLog.i("af canvas hooked " + n);
+    }
+
+    private static void hookCanvasMethod(Class<?> c, String method, CanvasHook hook) {
+        try {
+            XposedBridge.hookAllMethods(c, method, hook);
+            sCanvasHooks++;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * draw(Canvas) 前后各一次：before 里 save + 变换，after 里 restore。
+     * 用 param 的 extra 记「这次我 save 过」，避免和别处 save/restore 串台。
+     */
+    private static final class CanvasHook extends XC_MethodHook {
+        private static final String KEY = "af_saved";
+
+        @Override
+        protected void beforeHookedMethod(MethodHookParam param) {
+            if (!sCanvasActive) return;
+            if (param.args == null || param.args.length == 0) return;
+            if (!(param.args[0] instanceof android.graphics.Canvas)) return;
+            try {
+                float sx = sCurSx;
+                float sy = sCurSy;
+                if (Math.abs(sx - 1f) < 0.0005f && Math.abs(sy - 1f) < 0.0005f
+                        && Math.abs(sCurTx) < 0.5f && Math.abs(sCurTy) < 0.5f) {
+                    return;
+                }
+                android.graphics.Canvas c = (android.graphics.Canvas) param.args[0];
+                c.save();
+                c.translate(sCurTx, sCurTy);
+                c.scale(sx, sy, sCurPivotX, sCurPivotY);
+                param.setObjectExtra(KEY, Boolean.TRUE);
+            } catch (Throwable t) {
+                XLog.e("af canvas before", t);
+            }
+        }
+
+        @Override
+        protected void afterHookedMethod(MethodHookParam param) {
+            if (!Boolean.TRUE.equals(param.getObjectExtra(KEY))) return;
+            try {
+                ((android.graphics.Canvas) param.args[0]).restore();
+                sCanvasDraws++;
+            } catch (Throwable t) {
+                XLog.e("af canvas after", t);
+            }
+        }
+    }
+
+    /** State 数据类：每帧都 new 一个，构造完就拿来当一帧矩形 */    private static void hookStateClass(Class<?> c) {
         if (c == null || c.isInterface()) return;
         String n = c.getName();
         synchronized (HOOKED) {
@@ -520,11 +655,46 @@ public final class FollowAnim {
         float alpha = 1f;
         if (sAlphaFollow) alpha = visible ? clamp01(progress) : 0f;
 
-        List<View> targets = targets();
-        for (View v : targets) {
-            applyTo(v, cardCx, cardCy, sx, sy, tx, ty, alpha);
+        // Canvas 通道：把变换写进 draw，容器每帧重置自己的属性也覆盖不掉
+        sCurSx = sx;
+        sCurSy = sy;
+        sCurTx = tx;
+        sCurTy = ty;
+        sCurPivotX = cardCx;
+        sCurPivotY = cardCy;
+        sCanvasActive = true;
+
+        // 属性通道只在没有挂到任何 draw 时兜底，避免同一个 View 被变换两次
+        if (sCanvasHooks == 0) {
+            List<View> targets = targets();
+            for (View v : targets) {
+                applyTo(v, cardCx, cardCy, sx, sy, tx, ty, alpha);
+            }
+        } else {
+            // Canvas 通道必须自己催重绘：没帧就不会走 draw，变换也就看不到
+            invalidateTargets();
         }
         sFrames++;
+    }
+
+    /** Canvas 变换只在 draw 里生效，所以每帧都要把目标 View 催一次重绘 */
+    private static void invalidateTargets() {
+        try {
+            View sync = sSyncView;
+            if (sync != null) sync.invalidate();
+        } catch (Throwable ignored) {
+        }
+        try {
+            View container = sContainer;
+            if (container != null) container.invalidate();
+        } catch (Throwable ignored) {
+        }
+        try {
+            for (View v : PillController.handles()) {
+                if (v != null) v.invalidate();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static List<View> targets() {
@@ -564,6 +734,12 @@ public final class FollowAnim {
     }
 
     private static void restore(String why) {
+        // Canvas 通道只要关掉开关，下一帧 draw 就自然回到原样
+        sCanvasActive = false;
+        sCurSx = 1f;
+        sCurSy = 1f;
+        sCurTx = 0f;
+        sCurTy = 0f;
         View[] views;
         synchronized (TOUCHED) {
             if (TOUCHED.isEmpty()) return;
@@ -721,6 +897,10 @@ public final class FollowAnim {
             hint = "off";
         } else if (sFrames == 0) {
             hint = "no-frame";
+        } else if (sCanvasHooks > 0 && sCanvasDraws == 0) {
+            hint = "canvas-miss";
+        } else if (sCanvasHooks == 0) {
+            hint = "view-prop";
         } else {
             hint = "ok";
         }
@@ -735,6 +915,8 @@ public final class FollowAnim {
                 + " state=" + sStateFrames
                 + " self=" + sSelfCount
                 + " frames=" + sFrames
+                + " ckHooks=" + sCanvasHooks
+                + " ckDraws=" + sCanvasDraws
                 + " p=" + String.format(Locale.US, "%.2f", sLastProgress)
                 + " rect=" + (sLastRect.isEmpty() ? "-" : sLastRect)
                 + " scale=" + Math.round(sScale * 100)
