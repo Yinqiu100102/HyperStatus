@@ -114,6 +114,7 @@ public final class BarFollow {
                     }
                 });
             }
+            hookStatusBarWindowCapture();
             sHooked = attach != null || restore != null;
             XLog.i("barfollow hooked=" + sHooked + " attach=" + (attach != null)
                     + " restore=" + (restore != null));
@@ -179,7 +180,12 @@ public final class BarFollow {
         int posX = 0;
         int posY = 0;
         int layer = 0x7ffffff0;
-        Object statusWindow = statusBarWindow(dc);
+        Object statusWindow = sStatusWindow;
+        if (statusWindow == null) {
+            statusWindow = statusBarWindow(dc);
+        } else {
+            sLastInfo = "sb=captured";
+        }
         if (statusWindow != null) {
             if (statusSurface == null) {
                 statusSurface = call(statusWindow, "getSurfaceControl");
@@ -188,8 +194,9 @@ public final class BarFollow {
             Object frame = call(statusWindow, "getFrame");
             posX = rectLeft(frame);
             posY = rectTop(frame);
-            Object layerObj = call(statusWindow, "getLastLayer");
-            if (layerObj instanceof Integer) layer = ((Integer) layerObj) + 1;
+            // 复制体必须压在应用窗口内容之上，否则看不见。
+            // 用 HBF 同款高层级（0x7ffffff0），不依赖 getLastLayer（本机返回 0）：
+            layer = 0x7ffffff0;
         }
         if (statusSurface == null) {
             if (sLastErr == null || !sLastErr.startsWith("no-sb")) {
@@ -315,6 +322,61 @@ public final class BarFollow {
             return null;
         }
     }
+
+    /**
+     * 直接捕获状态栏 WindowState。
+     *
+     * 本机实测 DisplayPolicy.mStatusBar[0..2] 恒为 null、mWindowMap 里也扫不到
+     * type==2000，所以「事后查找」全都靠不住。改成在窗口注册的那一刻
+     * （DisplayPolicy.addWindowLw）把它存下来，之后一直用这个引用。
+     */
+    private static void hookStatusBarWindowCapture() {
+        try {
+            Class<?> dp = XposedHelpers.findClassIfExists(
+                    "com.android.server.wm.DisplayPolicy", sCl);
+            if (dp == null) {
+                XLog.i("barfollow: DisplayPolicy missing");
+                return;
+            }
+            XposedBridge.hookAllMethods(dp, "addWindowLw", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        Object win = param.args != null && param.args.length > 0
+                                ? param.args[0] : null;
+                        if (win == null) return;
+                        Object attrs = field(win, "mAttrs");
+                        Object type = attrs == null ? null : field(attrs, "type");
+                        if (type instanceof Integer && ((Integer) type) == 2000) {
+                            sStatusWindow = win;
+                            sSbCapture = "addWindowLw";
+                            XLog.i("barfollow: captured status bar window (addWindowLw)");
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            XposedBridge.hookAllMethods(dp, "removeWindowLw", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        Object win = param.args != null && param.args.length > 0
+                                ? param.args[0] : null;
+                        if (win != null && win == sStatusWindow) {
+                            sStatusWindow = null;
+                            sSbCapture = "removed";
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            XLog.i("barfollow: status bar window capture hooked");
+        } catch (Throwable t) {
+            XLog.e("barfollow hook addWindowLw", t);
+        }
+    }
+
+    private static volatile String sSbCapture = "-";
 
     /** 通过 MIUI 真实现拿状态栏 SurfaceControl（本机唯一稳定的来源） */
     private static Object stubStatusBarSurface() {
@@ -605,6 +667,8 @@ public final class BarFollow {
                 + " bfFail=" + sFailCount
                 + " bfErr=" + sLastErr
                 + " bfInfo=" + sLastInfo
-                + " bfRecents=" + (sRecentsSkip ? 1 : 0);
+                + " bfRecents=" + (sRecentsSkip ? 1 : 0)
+                + " bfSbWin=" + (sStatusWindow != null ? 1 : 0)
+                + " bfCap=" + sSbCapture;
     }
 }
