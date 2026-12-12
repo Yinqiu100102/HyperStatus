@@ -5,6 +5,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
+import android.view.ViewParent;
 
 import java.lang.reflect.Constructor;
 import java.util.ArrayList;
@@ -205,6 +206,8 @@ public final class FollowAnim {
             }
         }
         find.append(" canvas=").append(canvasFound);
+        // 总入口：所有 View 的 draw 都会经过这里，按类名/祖先过滤后做画布变换
+        hookViewDraw(cl);
         sFind = find.toString();
         hookClassScan();
         MAIN.removeCallbacks(POLL);
@@ -330,48 +333,84 @@ public final class FollowAnim {
         if (c == null || c.isInterface()) return;
         String n = c.getName();
         if (n == null) return;
-        boolean matched = false;
-        for (String token : CANVAS_TOKENS) {
-            if (n.contains(token)) {
-                matched = true;
-                break;
-            }
-        }
-        if (!matched) return;
+        if (!matchesCanvasName(n)) return;
         synchronized (HOOKED) {
             if (HOOKED.contains(n)) return;
             HOOKED.add(n);
         }
-        CanvasHook hook = new CanvasHook();
-        int before = sCanvasHooks;
-        hookCanvasMethod(c, "draw", hook);
-        hookCanvasMethod(c, "dispatchDraw", hook);
-        // NavigationHandle 这类是覆写 onDraw 画胶囊的，draw 上挂不到
-        hookCanvasMethod(c, "onDraw", hook);
-        if (sCanvasHooks > before) XLog.i("af canvas hooked " + n);
+        // 记下来只是为了自检里能看到「哪些类被认出来了」，
+        // 真正的变换统一挂在 android.view.View#draw 上（见 hookViewDraw）。
+        XLog.i("af canvas target " + n);
     }
 
-    private static void hookCanvasMethod(Class<?> c, String method, CanvasHook hook) {
+    private static boolean matchesCanvasName(String n) {
+        if (n == null) return false;
+        for (String token : CANVAS_TOKENS) {
+            if (n.contains(token)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 状态栏内容现在可能是 Compose 画的（AndroidComposeView 之类），
+     * 它自己的类名不带特征词，但它的祖先里有 MiuiPhoneStatusBarView。
+     * 所以往上找几层，祖先命中就算命中。
+     */
+    private static boolean matchesCanvasAncestor(Object v) {
+        if (!(v instanceof View)) return false;
         try {
-            XposedBridge.hookAllMethods(c, method, hook);
-            sCanvasHooks++;
+            ViewParent p = ((View) v).getParent();
+            for (int i = 0; i < 8 && p != null; i++) {
+                if (p instanceof View
+                        && matchesCanvasName(p.getClass().getName())) {
+                    return true;
+                }
+                p = p.getParent();
+            }
         } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * 核心：挂 android.view.View#draw 这个总入口，再按实例类名过滤。
+     *
+     * 之前按类挂 draw/dispatchDraw 没效果，因为 hookAllMethods 只挂「类自己声明的」方法，
+     * WindowRootView / MiuiPhoneStatusBarView 的 draw 是继承来的，等于空挂。
+     * 挂 View#draw 之后，任何子类（不管继承几层）画的时候都会进来。
+     */
+    private static void hookViewDraw(ClassLoader cl) {
+        try {
+            Class<?> view = XposedHelpers.findClass("android.view.View", cl);
+            java.util.Set<XC_MethodHook.Unhook> unhooks =
+                    XposedBridge.hookAllMethods(view, "draw", new ViewDrawHook());
+            int n = unhooks == null ? 0 : unhooks.size();
+            sCanvasHooks += n;
+            XLog.i("af hooked View#draw x" + n);
+        } catch (Throwable t) {
+            XLog.e("af hook View#draw", t);
         }
     }
 
     /**
-     * draw(Canvas) 前后各一次：before 里 save + 变换，after 里 restore。
-     * 用 param 的 extra 记「这次我 save 过」，避免和别处 save/restore 串台。
+     * View#draw(Canvas) / draw(Canvas, ViewGroup, long) 的前后做画布变换。
+     * 只对状态栏/小横条那几类 View 生效，其他 View 一次字符串比较就退出。
      */
-    private static final class CanvasHook extends XC_MethodHook {
-        private static final String KEY = "af_saved";
+    private static final class ViewDrawHook extends XC_MethodHook {
+        private static final String KEY = "af_vdraw";
 
         @Override
         protected void beforeHookedMethod(MethodHookParam param) {
             if (!sCanvasActive) return;
-            if (param.args == null || param.args.length == 0) return;
-            if (!(param.args[0] instanceof android.graphics.Canvas)) return;
+            Object self = param.thisObject;
+            if (!(self instanceof View)) return;
             try {
+                if (!matchesCanvasName(self.getClass().getName())
+                        && !matchesCanvasAncestor(self)) {
+                    return;
+                }
+                if (param.args == null || param.args.length == 0) return;
+                if (!(param.args[0] instanceof android.graphics.Canvas)) return;
                 float sx = sCurSx;
                 float sy = sCurSy;
                 if (Math.abs(sx - 1f) < 0.0005f && Math.abs(sy - 1f) < 0.0005f
@@ -384,7 +423,7 @@ public final class FollowAnim {
                 c.scale(sx, sy, sCurPivotX, sCurPivotY);
                 param.setObjectExtra(KEY, Boolean.TRUE);
             } catch (Throwable t) {
-                XLog.e("af canvas before", t);
+                XLog.e("af view draw before", t);
             }
         }
 
@@ -395,7 +434,7 @@ public final class FollowAnim {
                 ((android.graphics.Canvas) param.args[0]).restore();
                 sCanvasDraws++;
             } catch (Throwable t) {
-                XLog.e("af canvas after", t);
+                XLog.e("af view draw after", t);
             }
         }
     }
