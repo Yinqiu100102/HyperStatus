@@ -128,6 +128,7 @@ public final class FollowAnim {
 
     private static final Set<String> HOOKED = new LinkedHashSet<>();
     private static final Set<String> CHECKED = new LinkedHashSet<>();
+    private static final Set<String> DRAWN = new LinkedHashSet<>();
     private static final WeakHashMap<View, Boolean> TOUCHED = new WeakHashMap<>();
 
     private static long sCfgStamp;
@@ -352,10 +353,32 @@ public final class FollowAnim {
     }
 
     /**
-     * 状态栏内容现在可能是 Compose 画的（AndroidComposeView 之类），
-     * 它自己的类名不带特征词，但它的祖先里有 MiuiPhoneStatusBarView。
-     * 所以往上找几层，祖先命中就算命中。
+     * 特征词没命中时的最后一招：这个 View 和第 3 步抓到的状态栏窗口根在同一个窗口里，
+     * 就当作要跟随的对象。Compose 自定义 View 名字再怪也跑不掉。
      */
+    private static boolean sameWindowAsSync(Object v) {
+        if (!(v instanceof View)) return false;
+        View root = sSyncView;
+        if (root == null) return false;
+        try {
+            return ((View) v).getRootView() == root;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 记录被变换过的类名，自检里回显，方便下一轮精确定位 */
+    private static void recordDrawn(Object v) {
+        try {
+            String n = v.getClass().getName();
+            int i = n.lastIndexOf('.');
+            String simple = i >= 0 ? n.substring(i + 1) : n;
+            synchronized (DRAWN) {
+                if (DRAWN.size() < 8) DRAWN.add(simple);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
     private static boolean matchesCanvasAncestor(Object v) {
         if (!(v instanceof View)) return false;
         try {
@@ -406,9 +429,11 @@ public final class FollowAnim {
             if (!(self instanceof View)) return;
             try {
                 if (!matchesCanvasName(self.getClass().getName())
-                        && !matchesCanvasAncestor(self)) {
+                        && !matchesCanvasAncestor(self)
+                        && !sameWindowAsSync(self)) {
                     return;
                 }
+                recordDrawn(self);
                 if (param.args == null || param.args.length == 0) return;
                 if (!(param.args[0] instanceof android.graphics.Canvas)) return;
                 float sx = sCurSx;
@@ -923,6 +948,10 @@ public final class FollowAnim {
         synchronized (CHECKED) {
             checked = CHECKED.size();
         }
+        String drew;
+        synchronized (DRAWN) {
+            drew = DRAWN.isEmpty() ? "-" : String.join(" ", DRAWN);
+        }
         String src = sProgCalls > 0 ? "prog" : (sStateFrames > 0 ? "state" : "none");
         if (sProgCalls == 0 && sSelfCount > 0) src = "self";
 
@@ -964,6 +993,7 @@ public final class FollowAnim {
                 + " container=" + (sContainer != null ? 1 : 0)
                 + " views=" + touched
                 + " checked=" + checked
+                + " drew=" + drew
                 + " hint=" + hint
                 + " hooks=" + (hooks.isEmpty() ? "无" : hooks);
         if (s.equals(sDiag)) return;
