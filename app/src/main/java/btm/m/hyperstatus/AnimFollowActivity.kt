@@ -230,7 +230,7 @@ class AnimFollowActivity : ComponentActivity() {
                         .padding(bottom = 12.dp)
                 ) {
                     BasicComponent(
-                        title = "动画跟随自检",
+                        title = "动画跟随自检（模块 ${BuildConfig.VERSION_NAME}）",
                         summary = diag ?: "还没有收到 SystemUI 上报（重启系统界面后生效）",
                     )
                 }
@@ -243,9 +243,24 @@ class AnimFollowActivity : ComponentActivity() {
                         .padding(bottom = 12.dp)
                 ) {
                     BasicComponent(
-                        title = "怎么判断生效了",
-                        summary = "打开应用时切到这一页看自检：anim 会变 1、frames 会涨、"
-                            + "sync=1 表示抓到了状态栏窗口根 View。hooks=无 说明这条链路没挂上。",
+                        title = "按 hint 定位",
+                        summary = "hint=boot-missing：SystemUI 里没跑到这段代码，"
+                            + "基本就是模块没注入 / 没重启系统界面；"
+                            + "hint=no-hook：类找到了但没挂上；"
+                            + "hint=no-callback：挂上了但动画回调没来；"
+                            + "hint=no-frame：回调来了但开关没开或矩形无效；"
+                            + "hint=ok：正常在跟随。",
+                    )
+                    BasicComponent(
+                        title = "按 find 定位",
+                        summary = "find=[ctrl=? shade=? state=?] 是三个关键类的查找结果，"
+                            + "1 表示找到、0 表示没找到、E 表示查的时候抛异常。",
+                    )
+                    BasicComponent(
+                        title = "按 src / 计数定位",
+                        summary = "src=prog 进度通道已通；src=state 走 State 兜底；src=none 两条都没起。"
+                            + "start/prog 是回调次数，state 是每帧矩形数，frames 是真正做变换的帧数，"
+                            + "checked 是扫过的类数（很小说明扫描没跑）。",
                     )
                 }
             }

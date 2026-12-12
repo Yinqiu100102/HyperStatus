@@ -144,6 +144,12 @@ public class Hook implements IXposedHookLoadPackage {
                                 ActivityManager.RunningTaskInfo info =
                                         (ActivityManager.RunningTaskInfo) param.args[0];
                                 PillController.onTaskMoved(info);
+                                // 记录「刚切了应用」，给动画跟随时序兜底用
+                                try {
+                                    FollowAnim.onTaskMoved();
+                                } catch (Throwable t) {
+                                    XLog.e("follow anim onTaskMoved", t);
+                                }
                             } catch (Throwable t) {
                                 XLog.e("onTaskMovedToFront", t);
                             }

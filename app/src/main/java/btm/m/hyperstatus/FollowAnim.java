@@ -6,9 +6,11 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
 
+import java.lang.reflect.Constructor;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.WeakHashMap;
 
@@ -19,53 +21,53 @@ import de.robv.android.xposed.XposedHelpers;
 /**
  * 状态栏跟随应用卡片动画。
  *
- * 澎湃 3.0.306 的真实现（从 MiuiSystemUI.apk 反编译得到的结论）：
+ * 3.0.306 的真实现（反编译 MiuiSystemUI.apk 17.03.260226.r 得到）：
+ *   StatusBarTransitionAnimatorController implements ActivityTransitionAnimator$Controller
+ *     getOpeningWindowSyncView() → NotificationShadeWindowControllerImpl.mWindowRootView
+ *     onTransitionAnimationProgress(TransitionAnimator$State, F linear, F progress)
+ *     图标淡入用 getProgressInternal(progress, linear, 100f, 400f) + 82ms 延迟
  *
- *   ActivityTransitionAnimator（Shell Transition 驱动）
- *     → StatusBarTransitionAnimatorController implements ActivityTransitionAnimator$Controller
- *          getOpeningWindowSyncView()  → NotificationShadeWindowControllerImpl.mWindowRootView
- *          onTransitionAnimationStart(Z)
- *          onTransitionAnimationProgress(TransitionAnimator$State, F linearProgress, F progress)
- *          onTransitionAnimationEnd(Z) / onTransitionAnimationCancelled()
- *          hideIconsDuringLaunchAnimation: 用 TransitionAnimator.Companion.getProgressInternal(
- *              progress, linearProgress, 100f, 400f) 配 ANIMATION_DELAY_ICON_FADE_IN=82ms，
- *              淡入结束后 commandQueue.recomputeDisableFlags(displayId, false) 收尾
+ * 4.0 把这条链拆了，且类名不可预知。所以这里**不按类名猜**，按「类里声明了哪个方法」认：
+ *   - 任何 com.android.systemui / com.miui.systemui 下的类，只要自己声明了
+ *     onTransitionAnimationProgress / onTransitionAnimationStart / getOpeningWindowSyncView
+ *     之一，就当动画控制器挂上；
+ *   - 再挂 AOSP 稳定类 TransitionAnimator$State 的构造器，作为「每帧矩形」的备用来源；
+ *   - 两条通道谁先来用谁：progress 通道在，就一直用 progress；没有的话，
+ *     用「切应用后 CORRELATE_MS 内的 State」当帧，避免把下拉面板等动画误当应用启动。
  *
- * 也就是说：3.0.306 是让「状态栏所在窗口」充当 openingWindowSyncView，由系统把状态栏窗口
- * 和应用窗口塞进同一条动画里，于是状态栏与小横条会跟着应用卡片一起位移/缩放。
- *
- * 4.0 换成 Compose 化的 SystemBarUtilsState / ShadeAnimationInteractor 之后，这条链路不一定
- * 还在（用户实测没有跟随），所以这个类做的是「自己补上这一步」：
- *
- *   1) 挂 StatusBarTransitionAnimatorController 的进度回调（4.0 换类名就按名字特征扫描补挂）；
- *   2) 每一帧从 TransitionAnimator$State 里取应用卡片的矩形（left/top/right/bottom/visible）；
- *   3) 按强度把状态栏窗口根 View 和小横条 View 一起做 pivot+scale+translation；
- *   4) 动画结束/取消/超时立刻复原，不留在屏幕上。
- *
- * 全程只改 View 的变换属性，不动布局、不动触摸区。
+ * 自检串把每一层都拆开写（start/prog/state/rect/frames/hooks），哪层是 0 一眼能看出来。
  */
 public final class FollowAnim {
 
-    /** 3.0.306 实测类：ActivityTransitionAnimator$Controller 的包装 */
+    /** 3.0.306 实测类；4.0 就算改名也不影响下面按方法名扫 */
     private static final String CLS_ANIM_CONTROLLER =
             "com.android.systemui.statusbar.phone.StatusBarTransitionAnimatorController";
-    /** 状态栏窗口根 View 的来源 */
     private static final String CLS_SHADE_WINDOW_CTRL =
             "com.android.systemui.shade.NotificationShadeWindowControllerImpl";
 
-    /** 4.0 可能换名的特征词 */
-    private static final String[] SCAN_TOKENS = {
-            "TransitionAnimatorController",
-            "StatusBarTransitionAnimator",
-            "ActivityLaunchAnimator",
+    /** 认定「这是动画控制器」的方法名（声明在类自己身上才算） */
+    private static final String[] ANCHOR_METHODS = {
+            "onTransitionAnimationProgress",
+            "onTransitionAnimationStart",
+            "onTransitionAnimationEnd",
+            "onTransitionAnimationCancelled",
+            "getOpeningWindowSyncView",
+    };
+
+    /** 每帧矩形的备用来源：AOSP 的 State 数据类，跨版本名字最稳 */
+    private static final String[] STATE_CLASSES = {
+            "com.android.systemui.animation.TransitionAnimator$State",
+            "com.android.systemui.animation.LaunchAnimator$State",
     };
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final long POLL_MS = 500L;
     private static final long SCAN_BUDGET_MS = 180_000L;
+    private static final int CHECK_CAP = 8000;
     private static final long sScanStart = System.currentTimeMillis();
-    /** 进度回调断了（4.0 提前收尾等）也不能把 View 留在变形状态 */
     private static final long STUCK_MS = 2500L;
+    /** 切应用后多久内的 State 帧算作启动/关闭动画 */
+    private static final long CORRELATE_MS = 1200L;
 
     private static Context sCtx;
     private static volatile boolean sEnabled;
@@ -76,19 +78,28 @@ public final class FollowAnim {
 
     private static volatile boolean sAnimating;
     private static volatile long sStartAt;
+    private static volatile long sTaskAt;
     private static volatile float sLastProgress;
     private static volatile int sFrames;
+    private static volatile int sStartCalls;
+    private static volatile int sProgCalls;
+    private static volatile int sStateFrames;
+    private static volatile String sLastRect = "";
     private static volatile boolean sScanClosed;
 
     private static volatile View sSyncView;
     private static volatile View sContainer;
 
     private static final Set<String> HOOKED = new LinkedHashSet<>();
+    private static final Set<String> CHECKED = new LinkedHashSet<>();
     private static final WeakHashMap<View, Boolean> TOUCHED = new WeakHashMap<>();
 
     private static long sCfgStamp;
     private static long sDiagStamp;
     private static String sDiag = "";
+    /** 明确记录三个关键类到底找到没有，跟 hooks=无 区分开：找不到 vs 找到没挂上 */
+    private static volatile String sFind = "";
+    private static volatile long sBootAt;
 
     private static final Runnable POLL = new Runnable() {
         @Override
@@ -119,32 +130,47 @@ public final class FollowAnim {
             sCtx = ctx;
         }
         readConfig(true);
+        sBootAt = System.currentTimeMillis();
+        StringBuilder find = new StringBuilder();
         try {
             Class<?> c = XposedHelpers.findClassIfExists(CLS_ANIM_CONTROLLER, cl);
+            find.append("ctrl=").append(c != null ? 1 : 0);
             if (c != null) hookController(c);
         } catch (Throwable t) {
             XLog.e("af find controller", t);
+            find.append("ctrl=E");
         }
         try {
             Class<?> c = XposedHelpers.findClassIfExists(CLS_SHADE_WINDOW_CTRL, cl);
+            find.append(" shade=").append(c != null ? 1 : 0);
             if (c != null) hookShadeWindow(c);
         } catch (Throwable t) {
             XLog.e("af find shade window", t);
+            find.append(" shade=E");
         }
+        for (String name : STATE_CLASSES) {
+            try {
+                Class<?> c = XposedHelpers.findClassIfExists(name, cl);
+                find.append(' ').append(name.endsWith("LaunchAnimator$State") ? "lstate=" : "state=")
+                        .append(c != null ? 1 : 0);
+                if (c != null) hookStateClass(c);
+            } catch (Throwable ignored) {
+            }
+        }
+        sFind = find.toString();
         hookClassScan();
         MAIN.removeCallbacks(POLL);
         MAIN.postDelayed(POLL, POLL_MS);
-        XLog.i("af started enabled=" + sEnabled + " scale=" + sScale + " move=" + sMove);
+        XLog.i("af started " + sFind + " enabled=" + sEnabled
+                + " scale=" + sScale + " move=" + sMove);
+        // 立刻写一次自检，页面能马上判断「SystemUI 到底跑没跑这段代码」
+        forceDiag();
     }
 
     // ------------------------------------------------------------------
-    // 挂钩
+    // 类扫描：按「声明了哪些方法」认，不按类名猜
     // ------------------------------------------------------------------
 
-    /**
-     * 4.0 的类名不可预知，按特征词扫一遍：谁身上有 onTransitionAnimationProgress
-     * 就挂谁。扫到非接口类才挂，接口挂上去等于没挂。
-     */
     private static void hookClassScan() {
         try {
             XposedBridge.hookAllMethods(ClassLoader.class, "loadClass", new XC_MethodHook() {
@@ -159,19 +185,24 @@ public final class FollowAnim {
                         Object r = param.getResult();
                         if (!(r instanceof Class)) return;
                         Class<?> c = (Class<?>) r;
-                        if (c.isInterface()) return;
                         String n = c.getName();
                         if (n == null || n.length() > 140) return;
                         if (!n.startsWith("com.android.systemui")
                                 && !n.startsWith("com.miui.systemui")) {
                             return;
                         }
-                        for (String token : SCAN_TOKENS) {
-                            if (n.contains(token)) {
-                                hookController(c);
-                                return;
-                            }
+                        synchronized (CHECKED) {
+                            if (CHECKED.size() > CHECK_CAP) return;
+                            if (CHECKED.contains(n)) return;
+                            CHECKED.add(n);
                         }
+                        if (c.isInterface()) return;
+                        if (declaresAny(c)) {
+                            hookController(c);
+                            return;
+                        }
+                        // Animator 内部的 State 数据类：名字里带 $State，且外层是 Animator
+                        if (n.contains("Animator$State")) hookStateClass(c);
                     } catch (Throwable ignored) {
                     }
                 }
@@ -179,6 +210,19 @@ public final class FollowAnim {
         } catch (Throwable t) {
             XLog.e("af scan", t);
         }
+    }
+
+    private static boolean declaresAny(Class<?> c) {
+        try {
+            for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+                String mn = m.getName();
+                for (String anchor : ANCHOR_METHODS) {
+                    if (anchor.equals(mn)) return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private static void hookController(Class<?> c) {
@@ -205,7 +249,6 @@ public final class FollowAnim {
         }
     }
 
-    /** 状态栏窗口根 View：3.0.306 里就是从 NotificationShadeWindowControllerImpl.mWindowRootView 拿的 */
     private static void hookShadeWindow(Class<?> c) {
         XC_MethodHook cb = new XC_MethodHook() {
             @Override
@@ -221,7 +264,33 @@ public final class FollowAnim {
         hookAfter(c, "apply", cb);
     }
 
-    /** 按 kind 分发回调：1=start 2=progress 3=end 4=syncView 5=container */
+    /** State 数据类：每帧都 new 一个，构造完就拿来当一帧矩形 */
+    private static void hookStateClass(Class<?> c) {
+        if (c == null || c.isInterface()) return;
+        String n = c.getName();
+        synchronized (HOOKED) {
+            if (HOOKED.contains(n)) return;
+            HOOKED.add(n);
+        }
+        try {
+            for (Constructor<?> ct : c.getDeclaredConstructors()) {
+                XposedBridge.hookMethod(ct, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            onStateFrame(param.thisObject);
+                        } catch (Throwable t) {
+                            XLog.e("af state frame", t);
+                        }
+                    }
+                });
+            }
+            XLog.i("af hooked state " + n);
+        } catch (Throwable t) {
+            XLog.e("af hook state " + n, t);
+        }
+    }
+
     private static final class FrameHook extends XC_MethodHook {
         private final int kind;
 
@@ -263,18 +332,23 @@ public final class FollowAnim {
     }
 
     // ------------------------------------------------------------------
-    // 动画状态
+    // 两种帧来源
     // ------------------------------------------------------------------
 
+    /** 由 Hook 的 TaskStackChangeListener 调进来：记录「刚切了应用」 */
+    static void onTaskMoved() {
+        sTaskAt = System.currentTimeMillis();
+    }
+
     private static void onStart() {
+        sStartCalls++;
         sAnimating = true;
         sStartAt = System.currentTimeMillis();
-        sFrames = 0;
-        sLastProgress = 0f;
     }
 
     private static void onProgress(Object[] args) {
         if (args == null || args.length == 0) return;
+        sProgCalls++;
         sAnimating = true;
         sStartAt = System.currentTimeMillis();
 
@@ -283,7 +357,7 @@ public final class FollowAnim {
         for (Object a : args) {
             if (a == null) continue;
             if (a instanceof Float) {
-                // 签名是 (State, F linearProgress, F progress)，取最后一个 float 当 progress
+                // (State, F linearProgress, F progress)：取最后一个 float
                 progress = (Float) a;
             } else if (state == null && !(a instanceof Boolean)
                     && !(a instanceof Number) && !(a instanceof CharSequence)) {
@@ -294,6 +368,21 @@ public final class FollowAnim {
         if (state == null) return;
         apply(state, progress);
     }
+
+    /** progress 通道没挂上时的兜底：切应用后短时间内的 State 帧当作启动动画 */
+    private static void onStateFrame(Object state) {
+        sStateFrames++;
+        if (!sEnabled || state == null) return;
+        if (sProgCalls > 0) return;
+        if (System.currentTimeMillis() - sTaskAt > CORRELATE_MS) return;
+        sAnimating = true;
+        sStartAt = System.currentTimeMillis();
+        apply(state, 1f);
+    }
+
+    // ------------------------------------------------------------------
+    // 变换
+    // ------------------------------------------------------------------
 
     private static void apply(Object state, float progress) {
         if (!sEnabled) {
@@ -318,17 +407,15 @@ public final class FollowAnim {
         float cardH = bottom - top;
         float cardCx = (left + right) / 2f;
         float cardCy = (top + bottom) / 2f;
+        sLastRect = left + "," + top + "," + right + "," + bottom;
 
-        // 状态栏/横条本来是满屏宽、贴在边上的；按卡片的尺寸和位置把它压过去
         float sx = 1f + (cardW / sw - 1f) * sScale;
         float sy = 1f + (cardH / sh - 1f) * sScale;
         float tx = (cardCx - sw / 2f) * sMove;
         float ty = (cardCy - sh / 2f) * sMove;
 
         float alpha = 1f;
-        if (sAlphaFollow) {
-            alpha = visible ? clamp01(progress) : 0f;
-        }
+        if (sAlphaFollow) alpha = visible ? clamp01(progress) : 0f;
 
         List<View> targets = targets();
         for (View v : targets) {
@@ -373,7 +460,6 @@ public final class FollowAnim {
         }
     }
 
-    /** 把动过的 View 全部复原 */
     private static void restore(String why) {
         View[] views;
         synchronized (TOUCHED) {
@@ -489,6 +575,17 @@ public final class FollowAnim {
         long now = System.currentTimeMillis();
         if (now - sDiagStamp < 1000L) return;
         sDiagStamp = now;
+        writeDiagNow();
+    }
+
+    /** 启动后立刻写一次，不等节流 */
+    private static void forceDiag() {
+        sDiagStamp = System.currentTimeMillis();
+        writeDiagNow();
+    }
+
+    private static void writeDiagNow() {
+        if (sCtx == null) return;
 
         String hooks;
         synchronized (HOOKED) {
@@ -504,16 +601,46 @@ public final class FollowAnim {
         synchronized (TOUCHED) {
             touched = TOUCHED.size();
         }
+        int checked;
+        synchronized (CHECKED) {
+            checked = CHECKED.size();
+        }
+        String src = sProgCalls > 0 ? "prog" : (sStateFrames > 0 ? "state" : "none");
 
-        String s = "on=" + (sEnabled ? 1 : 0)
+        // 把「卡在哪一层」直接写出来，省得反复试
+        String hint;
+        if (sBootAt <= 0) {
+            hint = "boot-missing";
+        } else if (hooks.isEmpty()) {
+            hint = "no-hook";
+        } else if (sStartCalls == 0 && sProgCalls == 0) {
+            hint = "no-callback";
+        } else if (!sEnabled) {
+            hint = "off";
+        } else if (sFrames == 0) {
+            hint = "no-frame";
+        } else {
+            hint = "ok";
+        }
+
+        String s = "boot=" + (sBootAt > 0 ? 1 : 0)
+                + " find=[" + sFind + "]"
+                + " on=" + (sEnabled ? 1 : 0)
+                + " src=" + src
                 + " anim=" + (sAnimating ? 1 : 0)
-                + " p=" + String.format(java.util.Locale.US, "%.2f", sLastProgress)
+                + " start=" + sStartCalls
+                + " prog=" + sProgCalls
+                + " state=" + sStateFrames
                 + " frames=" + sFrames
+                + " p=" + String.format(Locale.US, "%.2f", sLastProgress)
+                + " rect=" + (sLastRect.isEmpty() ? "-" : sLastRect)
                 + " scale=" + Math.round(sScale * 100)
                 + " move=" + Math.round(sMove * 100)
                 + " sync=" + (sSyncView != null ? 1 : 0)
                 + " container=" + (sContainer != null ? 1 : 0)
                 + " views=" + touched
+                + " checked=" + checked
+                + " hint=" + hint
                 + " hooks=" + (hooks.isEmpty() ? "无" : hooks);
         if (s.equals(sDiag)) return;
         sDiag = s;
@@ -521,5 +648,6 @@ public final class FollowAnim {
             Settings.Global.putString(sCtx.getContentResolver(), Config.KEY_AF_DIAG, s);
         } catch (Throwable ignored) {
         }
+        XLog.i("af diag " + s);
     }
 }
