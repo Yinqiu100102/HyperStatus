@@ -123,6 +123,14 @@
 说明：`folmeSpring` 的参数取自 MiuiX 自身弹窗进入动画（`DialogMotion#enterSpec`：damping 0.8 / response 0.3），
 属于库里最接近页面级转场的一组值；**不要自己再凑 stiffness / dampingRatio**。
 
+**依赖版本**：`top.yukonga.miuix.kmp:miuix-* = 0.9.5-rc06`（2026-12-10）。
+
+这一版带来的关键变化是 **Popup Safe-Area & Anchor Reveal**（#500）：
+弹窗/Tooltip 约束在窗口安全区内、**从锚点展开**。0.9.5-rc05 及以前没有这个行为，
+气泡弹出仍是旧的弹性展开方式——这就是「气泡看着像 3.0 动画」的原因。
+弹窗相关组件（`OverlayDropdownPreference` → `OverlayDropdownPopup` → `OverlayListPopup` → `ListPopup`）
+全部由库负责动画，升级依赖即可，**不需要也不应该自己写**。
+
 ### 交互规范
 
 1. **功能开关默认全部关闭**：`hidepill_pill_enabled` / `hidepill_sb_enabled` / `hidepill_follow_enabled` 缺省均为 `0`
@@ -246,6 +254,7 @@ hook DisplayPolicy.removeWindowLw → 同一对象时清空
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-12-12 | 0.1.1-rc01 | 删除全部旧跟随实现（`HbfFollow`/`BarFollow`/`AnimFollowActivity`）；页面改名「状态栏功能」并新增唯一跟随开关；新增 `FollowNative` 接入 3.0 原生调用；修复三个开关联动 bug；两功能页结构统一；版本号改为 rc 规则 |
+| 2026-12-12 | 0.1.1-rc01 | 依赖 MiuiX 0.9.5-rc05 → **0.9.5-rc06**：拿到 Popup Safe-Area & Anchor Reveal（#500），气泡从锚点展开，替换旧的弹性展开 |
 | 2026-12-12 | 0.1.1-rc01 | 界面动画升级：分页弹簧从手写 `spring(322.2f, …)` 改为调用 MiuiX `folmeSpring(damping 0.8 / response 0.3)`；确认其余动画均来自 MiuiX 组件本身 |
 | 2026-12-12 | （未发版） | 定位跟随阻塞点：`MULTIS_STATUSBAR_ENABLED=false`，确认需补第二块状态栏窗口；开始下载 onyx 3.0.302.0 ROM 用于对照 |
 

@@ -72,7 +72,7 @@ dependencies {
     compileOnly(files("libs/api-82.jar"))
 
     // Miuix 0.9.5-rc05锛?.9.5 鏈€鏂扮殑 rc锛屽叏閮ㄦā鍧楃粺涓€浣跨敤锛?
-    val miuix = "0.9.5-rc05"
+    val miuix = "0.9.5-rc06"
     implementation("top.yukonga.miuix.kmp:miuix-ui:$miuix")
     implementation("top.yukonga.miuix.kmp:miuix-preference:$miuix")
     implementation("top.yukonga.miuix.kmp:miuix-blur:$miuix")
