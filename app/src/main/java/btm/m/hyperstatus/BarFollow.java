@@ -206,6 +206,35 @@ public final class BarFollow {
             return;
         }
         if (statusWindow == null) sLastInfo = "sb=stubSurface";
+        // ===== 首选：直接驱动 MIUI 原生跟随（澎湃 3.0 的实现本体）=====
+        // MiuiStatusBarController.reparentStausBarToAppTask(Task) 就是把状态栏
+        // reparent 到 Task.getStatusBarParent()，之后由 WM 的窗口动画带着它动。
+        // OS4 只是 mAppSurface 为 null 让入口 isTaskBarReady() 提前 return，
+        // 方法本身完好，所以这里直接调用它 —— 这是最 1:1 的复刻。
+        Object task = findTargetTask(info);
+        if (task == null) {
+            task = topTaskFromDisplay(dc);
+            if (task != null) XLog.i("barfollow task from display: "
+                    + task.getClass().getSimpleName());
+        }
+        Object controller = statusBarController();
+        if (task != null && controller != null) {
+            Class<?> taskCls = XposedHelpers.findClassIfExists(
+                    "com.android.server.wm.Task", sCl);
+            if (taskCls != null) {
+                call(controller, "reparentStausBarToAppTask",
+                        new Class<?>[]{taskCls}, task);
+            }
+            sLastInfo = "native reparent task=" + task.getClass().getSimpleName();
+            XLog.i("barfollow native reparent task -> " + sLastInfo);
+            sAttached = true;
+            sStartCount++;
+            sLastErr = "-";
+            sTxLog = "native=reparentStausBarToAppTask dst=" + sLastInfo;
+            scheduleWatchdog();
+            return;
+        }
+
         Object target = findTargetSurface(info);
         if (target == null) {
             sLastErr = "no-target-surface";
@@ -233,30 +262,22 @@ public final class BarFollow {
             return;
         }
         try {
-            // 复制体挂到目标（应用窗口 leash），位置对齐真实状态栏
-            call(tx, "reparent", new Class<?>[]{android.view.SurfaceControl.class,
-                    android.view.SurfaceControl.class}, copy, target);
-            // 调试用纵向偏移：设了 hidepill_bf_debug_y 就按那个值摆放，
-            // 用来让用户肉眼判断「复制体到底有没有被挂到应用窗口上」。
-            int dbgY = sPosY;
-            try {
-                dbgY = Settings.Global.getInt(sCtx.getContentResolver(),
-                        "hidepill_bf_debug_y", sPosY);
-            } catch (Throwable ignored) {
-            }
-            // ★ 关键：mirrorSurface 出来的复制体默认是隐藏的，必须显式 show，
-            //   否则就是「真栏被移走 + 复制体不显示」= 打开/关闭时闪一下。
-            call(tx, "show", new Class<?>[]{android.view.SurfaceControl.class}, copy);
-            call(tx, "setAlpha", new Class<?>[]{android.view.SurfaceControl.class, float.class},
-                    copy, 1f);
-            // 层级用 HBF 同款最高层，位置固定 0,0（相对新父层，即应用窗口左上角）
-            call(tx, "setLayer", new Class<?>[]{android.view.SurfaceControl.class, int.class},
-                    copy, 0x7fffffff);
-            call(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
-                    float.class, float.class}, copy, 0f, 0f);
-            // 真栏移出屏幕（同一个 WM 事务里提交，避免闪空帧）
-            call(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
-                    float.class, float.class}, statusSurface, -10000f, -10000f);
+            StringBuilder log = new StringBuilder();
+            log.append(step(tx, "reparent", new Class<?>[]{android.view.SurfaceControl.class,
+                    android.view.SurfaceControl.class}, copy, target)).append(' ');
+            log.append(step(tx, "show", new Class<?>[]{android.view.SurfaceControl.class},
+                    copy)).append(' ');
+            log.append(step(tx, "setAlpha", new Class<?>[]{android.view.SurfaceControl.class,
+                    float.class}, copy, 1f)).append(' ');
+            log.append(step(tx, "setLayer", new Class<?>[]{android.view.SurfaceControl.class,
+                    int.class}, copy, 0x7fffffff)).append(' ');
+            log.append(step(tx, "setPosition", new Class<?>[]{android.view.SurfaceControl.class,
+                    float.class, float.class}, copy, 0f, 0f)).append(' ');
+            // 真栏移出屏幕
+            log.append(step(tx, "hideReal(setPosition)", new Class<?>[]{android.view.SurfaceControl.class,
+                    float.class, float.class}, statusSurface, -10000f, -10000f));
+            sTxLog = log.toString();
+            XLog.i("barfollow tx: " + sTxLog);
             Object wm = field(dc, "mWmService");
             if (wm != null) call(wm, "scheduleAnimationLocked");
             sAttached = true;
@@ -391,6 +412,31 @@ public final class BarFollow {
     }
 
     private static volatile String sSbCapture = "-";
+    /** 事务每一步的结果，例如 reparent=ok show=ok/hide:NoSuchMethod */
+    private static volatile String sTxLog = "-";
+
+    /** 事务里的一步：成功记 ok，失败记方法名+异常类 */
+    private static String step(Object tx, String name, Class<?>[] sig, Object... args) {
+        if (tx == null) return name + "=no-tx";
+        try {
+            java.lang.reflect.Method m = null;
+            Class<?> k = tx.getClass();
+            while (k != null && m == null) {
+                try {
+                    m = k.getDeclaredMethod(name, sig);
+                } catch (NoSuchMethodException e) {
+                    k = k.getSuperclass();
+                }
+            }
+            if (m == null) return name + "=NO_M";
+            m.setAccessible(true);
+            m.invoke(tx, args);
+            return name + "=ok";
+        } catch (Throwable t) {
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            return name + "=" + c.getClass().getSimpleName();
+        }
+    }
 
     /** 通过 MIUI 真实现拿状态栏 SurfaceControl（本机唯一稳定的来源） */
     private static Object stubStatusBarSurface() {
@@ -540,6 +586,73 @@ public final class BarFollow {
         }, 1500L);
     }
 
+    /** 取 MIUI 状态栏控制器（BarFollowAnimationImpl.mStatusBarController） */
+    private static Object statusBarController() {
+        try {
+            Class<?> stub = Class.forName("com.android.server.wm.BarFollowAnimationStub", false, sCl);
+            Method get = stub.getDeclaredMethod("getInstance");
+            get.setAccessible(true);
+            Object impl = get.invoke(null);
+            if (impl == null) return null;
+            Object c = field(impl, "mStatusBarController");
+            if (c != null) sLastInfo = "ctl=" + c.getClass().getSimpleName();
+            return c;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 从 DisplayContent 取顶层 Task（change 链上没有 Task 时的兜底） */
+    private static Object topTaskFromDisplay(Object dc) {
+        if (dc == null) return null;
+        for (String m : new String[]{"getFocusedRootTask", "getTopRootTask"}) {
+            Object t = call(dc, m);
+            if (t != null && t.getClass().getName().endsWith("Task")) return t;
+            Object p = t;
+            for (int i = 0; i < 6 && p != null; i++) {
+                if (p.getClass().getName().endsWith("Task")) return p;
+                Object pp = call(p, "getParent");
+                if (pp == null) pp = field(p, "mParent");
+                p = pp;
+            }
+        }
+        try {
+            Object area = call(dc, "getDefaultTaskDisplayArea");
+            if (area != null) {
+                Object t = call(area, "getTopRootTask");
+                if (t != null && t.getClass().getName().endsWith("Task")) return t;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 从 TransitionInfo 里解析出目标 Task（供原生 reparent 使用） */
+    private static Object findTargetTask(Object info) {
+        try {
+            Object changes = call(info, "getChanges");
+            if (!(changes instanceof List)) return null;
+            for (Object c : (List<?>) changes) {
+                if (c == null) continue;
+                Object modeObj = call(c, "getMode");
+                int mode = modeObj instanceof Integer ? (Integer) modeObj : -1;
+                Object n = call(c, "getContainer");
+                for (int i = 0; i < 12 && n != null; i++) {
+                    if (n.getClass().getName().endsWith("Task")) {
+                        return n;
+                    }
+                    Object p = call(n, "getParent");
+                    if (p == null) p = field(n, "mParent");
+                    n = p;
+                }
+                if (mode == 1 || mode == 3) continue;
+            }
+            return null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     static void doRestore(String why) {
         Object dc = sDc;
         Object copy = sCopy;
@@ -683,6 +796,7 @@ public final class BarFollow {
                 + " bfInfo=" + sLastInfo
                 + " bfRecents=" + (sRecentsSkip ? 1 : 0)
                 + " bfSbWin=" + (sStatusWindow != null ? 1 : 0)
-                + " bfCap=" + sSbCapture;
+                + " bfCap=" + sSbCapture
+                + " bfTx=[" + sTxLog + "]";
     }
 }
