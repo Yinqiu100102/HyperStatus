@@ -16,6 +16,22 @@ public final class Config {
 
     /** SystemUI 侧写入的自检信息（状态栏功能诊断用） */
     public static final String KEY_SB_DIAG = "hidepill_sb_diag";
+
+    /** 状态栏跟随应用动画总开关，1 = 启用（默认关：3.0.306 原生就有，只在 4.0 需要补） */
+    public static final String KEY_AF_ENABLED = "hidepill_af_enabled";
+    /** 缩放跟随强度，0~100（100 = 完全缩放到应用卡片大小） */
+    public static final String KEY_AF_SCALE = "hidepill_af_scale";
+    /** 位移跟随强度，0~100（100 = 完全跟随卡片中心） */
+    public static final String KEY_AF_MOVE = "hidepill_af_move";
+    /** 1 = 状态栏内容跟随动画淡入淡出 */
+    public static final String KEY_AF_ALPHA = "hidepill_af_alpha";
+    /** 1 = 小横条一起跟随 */
+    public static final String KEY_AF_PILL = "hidepill_af_pill";
+    /** SystemUI 侧写入的动画跟随自检信息 */
+    public static final String KEY_AF_DIAG = "hidepill_af_diag";
+
+    public static final int DEFAULT_AF_SCALE = 100;
+    public static final int DEFAULT_AF_MOVE = 100;
     public static final String DEFAULT_PKGS = "com.miui.home";
 
     public static final int DEFAULT_FADE = 300;

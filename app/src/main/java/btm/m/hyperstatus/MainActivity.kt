@@ -394,6 +394,11 @@ class MainActivity : ComponentActivity() {
                                 Intent(this@MainActivity, StatusBarActivity::class.java)
                             )
                         },
+                        onOpenAnimFollow = {
+                            startActivity(
+                                Intent(this@MainActivity, AnimFollowActivity::class.java)
+                            )
+                        },
                     )
 
                     2 -> ThemePage(
@@ -628,6 +633,7 @@ class MainActivity : ComponentActivity() {
         blurEnabled: Boolean,
         onOpenPillFeature: () -> Unit,
         onOpenStatusBar: () -> Unit,
+        onOpenAnimFollow: () -> Unit,
     ) {
         PageScaffold(title = "功能", isBlurEnabled = blurEnabled) {
             item { SmallTitle(text = "模块功能") }
@@ -652,6 +658,16 @@ class MainActivity : ComponentActivity() {
                             else -> "模块未激活，设置暂不生效"
                         },
                         onClick = onOpenStatusBar,
+                        enabled = enabled,
+                    )
+                    ArrowPreference(
+                        title = "状态栏跟随动画",
+                        summary = when {
+                            !enabled -> "模块总开关已关闭，设置暂不生效"
+                            hookActive -> "开/关应用时状态栏与小横条跟随卡片"
+                            else -> "模块未激活，设置暂不生效"
+                        },
+                        onClick = onOpenAnimFollow,
                         enabled = enabled,
                     )
                 }

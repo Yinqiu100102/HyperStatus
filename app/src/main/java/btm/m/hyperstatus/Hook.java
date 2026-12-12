@@ -175,6 +175,12 @@ public class Hook implements IXposedHookLoadPackage {
                                 XLog.e("start status bar controller", t);
                             }
                             try {
+                                FollowAnim.start((Context) param.thisObject,
+                                        lpparam.classLoader);
+                            } catch (Throwable t) {
+                                XLog.e("start follow anim", t);
+                            }
+                            try {
                                 // 把「模块真的活在 SystemUI 里」这件事告诉应用侧。
                                 // 单独 try：状态通道不能因为控制器出问题而一起挂掉
                                 HookStatus.install((Context) param.thisObject, sHookCount);
@@ -193,6 +199,10 @@ public class Hook implements IXposedHookLoadPackage {
                 }
                 try {
                     StatusBarController.start(app, lpparam.classLoader);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    FollowAnim.start(app, lpparam.classLoader);
                 } catch (Throwable ignored) {
                 }
                 HookStatus.install(app, sHookCount);

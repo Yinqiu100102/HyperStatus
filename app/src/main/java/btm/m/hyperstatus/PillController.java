@@ -100,6 +100,18 @@ public final class PillController {
         return sCfgEnabled ? sAlpha : 1f;
     }
 
+    /** 当前登记过的小横条 View，跟随应用动画时直接对它们做变换 */
+    static List<View> handles() {
+        List<View> out = new ArrayList<>();
+        synchronized (VIEWS) {
+            for (WeakReference<View> r : VIEWS) {
+                View v = r.get();
+                if (v != null) out.add(v);
+            }
+        }
+        return out;
+    }
+
     /** TaskStackChangeListener 回调（主线程），快路径 */
     static void onTaskMoved(ActivityManager.RunningTaskInfo info) {
         if (info == null) return;

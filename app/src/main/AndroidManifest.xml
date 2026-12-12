@@ -37,6 +37,13 @@
             android:theme="@style/AppTheme"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
+        <activity
+            android:name=".AnimFollowActivity"
+            android:exported="false"
+            android:label="状态栏跟随动画"
+            android:theme="@style/AppTheme"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
         <meta-data
             android:name="xposedmodule"
             android:value="true" />
