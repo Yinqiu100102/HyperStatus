@@ -19,6 +19,7 @@ import btm.m.hyperstatus.ui.util.PageScaffold
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
@@ -95,31 +96,33 @@ class PillFeatureActivity : ComponentActivity() {
             isBlurEnabled = ui.blurEnabled,
             onBack = { finish() },
         ) {
-            if (hookActive == false || !moduleEnabled) {
+            // 只有「模块未激活」这一种提示，和「状态栏功能」页保持一致；
+            // 总开关关闭时不额外弹卡片，靠开关置灰 + 副标题说明。
+            if (hookActive == false) {
                 item {
                     Card(
                         modifier = Modifier
                             .padding(horizontal = 12.dp)
                             .padding(top = 12.dp)
                     ) {
-                        top.yukonga.miuix.kmp.basic.BasicComponent(
-                            title = if (!moduleEnabled) "模块未启用" else "模块未激活",
-                            summary = if (!moduleEnabled) {
-                                "请先在首页打开「启用模块」，这里的设置才会生效"
-                            } else {
-                                "在 LSPosed 里启用模块并重启系统界面后，这里的设置才会生效"
-                            },
+                        BasicComponent(
+                            title = "模块未激活",
+                            summary = "在 LSPosed 里启用模块并重启系统界面后，这里的设置才会生效",
                         )
                     }
                 }
             }
 
-            item { SmallTitle(text = "行为") }
+            item { SmallTitle(text = "桌面小横条") }
             item {
-                val active = hookActive == true && moduleEnabled
+                val active = hookActive != false && moduleEnabled
                 // 功能开关关掉后，渐变时长也没有意义，一并置灰
                 val detailEnabled = active && enabled
-                Card(modifier = Modifier.padding(horizontal = 12.dp)) {
+                Card(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 12.dp)
+                ) {
                     SwitchPreference(
                         checked = enabled,
                         onCheckedChange = { v ->
@@ -131,11 +134,10 @@ class PillFeatureActivity : ComponentActivity() {
                         summary = when {
                             !moduleEnabled -> "模块总开关已关闭，设置暂不生效"
                             !active -> "模块未激活，开关不可用"
-                            enabled -> "桌面横条已隐藏"
-                            else -> "横条始终显示"
+                            enabled -> "已启用，进入应用后自动恢复"
+                            else -> "已关闭，横条始终显示"
                         },
                     )
-                    // 总开关关掉后，子选项直接收起，而不是留一条灰着的滑块
                     if (enabled) {
                         SliderPreference(
                             value = fade.toFloat(),
@@ -144,23 +146,46 @@ class PillFeatureActivity : ComponentActivity() {
                             title = "透明度渐变时长",
                             enabled = detailEnabled,
                             summary = when {
+                                !moduleEnabled -> "模块总开关已关闭，设置暂不生效"
                                 !active -> "模块未激活，设置不可用"
-                                fade == 0 -> "关闭（立即切换）"
-                                else -> "淡入淡出 ${fade}ms"
+                                fade == 0 -> "已关闭，立即切换"
+                                else -> "已启用，淡入淡出 ${fade}ms"
                             },
                             valueText = "$fade ms",
                             valueRange = 0f..Config.MAX_FADE.toFloat(),
                         )
                     }
-                    if (err != null) {
-                        top.yukonga.miuix.kmp.basic.BasicComponent(
-                            title = "提示",
-                            summary = err!!,
-                        )
-                    }
                 }
             }
 
+            item { SmallTitle(text = "其他") }
+            item {
+                Card(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 12.dp)
+                ) {
+                    BasicComponent(
+                        title = "恢复默认",
+                        summary = "关闭小横条隐藏，并把渐变时长恢复为默认",
+                        onClick = {
+                            enabled = false
+                            fade = Config.DEFAULT_FADE
+                            var e = wrInt(Config.KEY_PILL_ENABLED, 0)
+                            if (e == null) e = wrInt(Config.KEY_FADE, Config.DEFAULT_FADE)
+                            err = e ?: "已恢复默认"
+                        },
+                    )
+                }
+            }
+
+            if (err != null) {
+                item {
+                    Card(modifier = Modifier.padding(horizontal = 12.dp)) {
+                        BasicComponent(title = "提示", summary = err!!)
+                    }
+                }
+            }
         }
     }
 }

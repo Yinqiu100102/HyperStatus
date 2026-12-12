@@ -145,8 +145,8 @@ class StatusBarActivity : ComponentActivity() {
                         enabled = hookActive != false && moduleEnabled,
                         summary = when {
                             !moduleEnabled -> "模块总开关已关闭，设置暂不生效"
-                            follow -> "已启用，开关应用时状态栏跟随窗口动画"
-                            else -> "已关闭"
+                            !follow -> "已关闭，状态栏固定在屏幕顶部"
+                            else -> "已启用，开关应用时状态栏跟随窗口动画"
                         },
                     )
                 }
