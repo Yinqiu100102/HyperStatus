@@ -353,18 +353,22 @@ public final class FollowAnim {
     }
 
     /**
-     * 特征词没命中时的最后一招：这个 View 和第 3 步抓到的状态栏窗口根在同一个窗口里，
-     * 就当作要跟随的对象。Compose 自定义 View 名字再怪也跑不掉。
+     * 特征词没命中时，看祖先几层内有没有我们认的容器（覆盖 Compose 画的 AndroidComposeView）。
+     *
+     * 注意：这里绝不能放宽到「同一个窗口根」——那会把状态栏窗口里的兄弟 View 全部卷进来，
+     * 同一帧共享的画布被连续缩小，状态栏会整块看不见（0.2.6 就是这么把状态栏弄没的）。
      */
-    private static boolean sameWindowAsSync(Object v) {
+    private static boolean matchesCanvasAncestor(Object v, int maxDepth) {
         if (!(v instanceof View)) return false;
-        View root = sSyncView;
-        if (root == null) return false;
         try {
-            return ((View) v).getRootView() == root;
-        } catch (Throwable t) {
-            return false;
+            ViewParent p = ((View) v).getParent();
+            for (int i = 0; i < maxDepth && p != null; i++) {
+                if (p instanceof View && matchesCanvasName(p.getClass().getName())) return true;
+                p = p.getParent();
+            }
+        } catch (Throwable ignored) {
         }
+        return false;
     }
 
     /** 记录被变换过的类名，自检里回显，方便下一轮精确定位 */
@@ -378,21 +382,6 @@ public final class FollowAnim {
             }
         } catch (Throwable ignored) {
         }
-    }
-    private static boolean matchesCanvasAncestor(Object v) {
-        if (!(v instanceof View)) return false;
-        try {
-            ViewParent p = ((View) v).getParent();
-            for (int i = 0; i < 8 && p != null; i++) {
-                if (p instanceof View
-                        && matchesCanvasName(p.getClass().getName())) {
-                    return true;
-                }
-                p = p.getParent();
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
     }
 
     /**
@@ -428,9 +417,11 @@ public final class FollowAnim {
             Object self = param.thisObject;
             if (!(self instanceof View)) return;
             try {
+                // 只认「自己就是状态栏视图」或「祖先就是我们认的容器」，
+                // 不再用「同窗口根」兜底：那会把兄弟 View 一起卷进来，
+                // 同一帧共享的画布被连续缩小，状态栏就整个看不见了。
                 if (!matchesCanvasName(self.getClass().getName())
-                        && !matchesCanvasAncestor(self)
-                        && !sameWindowAsSync(self)) {
+                        && !matchesCanvasAncestor(self, 3)) {
                     return;
                 }
                 recordDrawn(self);
@@ -443,10 +434,12 @@ public final class FollowAnim {
                     return;
                 }
                 android.graphics.Canvas c = (android.graphics.Canvas) param.args[0];
-                c.save();
+                // 用 save 的返回值 + restoreToCount，配对比 restore() 更稳：
+                // 就算中间有别的 save/restore，也能准确回到我们这一层。
+                int count = c.save();
                 c.translate(sCurTx, sCurTy);
                 c.scale(sx, sy, sCurPivotX, sCurPivotY);
-                param.setObjectExtra(KEY, Boolean.TRUE);
+                param.setObjectExtra(KEY, count);
             } catch (Throwable t) {
                 XLog.e("af view draw before", t);
             }
@@ -454,9 +447,11 @@ public final class FollowAnim {
 
         @Override
         protected void afterHookedMethod(MethodHookParam param) {
-            if (!Boolean.TRUE.equals(param.getObjectExtra(KEY))) return;
+            Object extra = param.getObjectExtra(KEY);
+            if (!(extra instanceof Integer)) return;
             try {
-                ((android.graphics.Canvas) param.args[0]).restore();
+                android.graphics.Canvas c = (android.graphics.Canvas) param.args[0];
+                c.restoreToCount((Integer) extra);
                 sCanvasDraws++;
             } catch (Throwable t) {
                 XLog.e("af view draw after", t);
@@ -565,9 +560,9 @@ public final class FollowAnim {
     private static volatile android.animation.ValueAnimator sSelfAnim;
     private static volatile int sSelfCount;
     private static volatile boolean sSelfClosing;
-    private static final long SELF_MS = 320L;
+    private static final long SELF_MS = 280L;
     /** 卡片起始内缩比例（外扩从这个尺寸长到满屏） */
-    private static final float SELF_INSET = 0.18f;
+    private static final float SELF_INSET = 0.12f;
 
     private static void startSelfDrive(final boolean closing) {
         MAIN.post(new Runnable() {
@@ -716,6 +711,10 @@ public final class FollowAnim {
         float tx = (cardCx - sw / 2f) * sMove;
         float ty = (cardCy - sh / 2f) * sMove;
 
+        // 兜底夹一下，别出现极端值把整块画布缩没
+        sx = clampRange(sx, 0.55f, 1f);
+        sy = clampRange(sy, 0.55f, 1f);
+
         float alpha = 1f;
         if (sAlphaFollow) alpha = visible ? clamp01(progress) : 0f;
 
@@ -804,6 +803,12 @@ public final class FollowAnim {
         sCurSy = 1f;
         sCurTx = 0f;
         sCurTy = 0f;
+        // 收尾强制重绘一次：把最后一帧可能带着变换的画面刷干净
+        try {
+            View sync = sSyncView;
+            if (sync != null) sync.invalidate();
+        } catch (Throwable ignored) {
+        }
         View[] views;
         synchronized (TOUCHED) {
             if (TOUCHED.isEmpty()) return;
@@ -845,6 +850,10 @@ public final class FollowAnim {
 
     private static float clamp01(float v) {
         return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+
+    private static float clampRange(float v, float min, float max) {
+        return v < min ? min : (v > max ? max : v);
     }
 
     private static int intField(Object o, String name, int def) {
