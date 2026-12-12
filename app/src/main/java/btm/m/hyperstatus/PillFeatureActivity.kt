@@ -80,8 +80,11 @@ class PillFeatureActivity : ComponentActivity() {
         var err by remember { mutableStateOf<String?>(null) }
         // 模块没被注入时，这一页的开关同样不会生效，得说清楚
         var hookActive by remember { mutableStateOf<Boolean?>(null) }
+        // 首页「启用模块」总开关关闭时，这一页也要和「状态栏功能」页一样整体置灰
+        var moduleEnabled by remember { mutableStateOf(rdInt(Config.KEY_ENABLED, 1) != 0) }
 
         LaunchedEffect(resumeTick.intValue) {
+            moduleEnabled = rdInt(Config.KEY_ENABLED, 1) != 0
             hookActive = withContext(Dispatchers.IO) {
                 HookStatus.probe(this@PillFeatureActivity, 1200L) == HookStatus.ACTIVE
             }
@@ -92,7 +95,7 @@ class PillFeatureActivity : ComponentActivity() {
             isBlurEnabled = ui.blurEnabled,
             onBack = { finish() },
         ) {
-            if (hookActive == false) {
+            if (hookActive == false || !moduleEnabled) {
                 item {
                     Card(
                         modifier = Modifier
@@ -100,8 +103,12 @@ class PillFeatureActivity : ComponentActivity() {
                             .padding(top = 12.dp)
                     ) {
                         top.yukonga.miuix.kmp.basic.BasicComponent(
-                            title = "模块未激活",
-                            summary = "在 LSPosed 里启用模块并重启系统界面后，这里的设置才会生效",
+                            title = if (!moduleEnabled) "模块未启用" else "模块未激活",
+                            summary = if (!moduleEnabled) {
+                                "请先在首页打开「启用模块」，这里的设置才会生效"
+                            } else {
+                                "在 LSPosed 里启用模块并重启系统界面后，这里的设置才会生效"
+                            },
                         )
                     }
                 }
@@ -109,8 +116,8 @@ class PillFeatureActivity : ComponentActivity() {
 
             item { SmallTitle(text = "行为") }
             item {
-                val active = hookActive == true
-                // 功能总开关关掉后，渐变时长也没有意义，一并置灰
+                val active = hookActive == true && moduleEnabled
+                // 功能开关关掉后，渐变时长也没有意义，一并置灰
                 val detailEnabled = active && enabled
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
                     SwitchPreference(
@@ -122,6 +129,7 @@ class PillFeatureActivity : ComponentActivity() {
                         title = "桌面隐藏小横条",
                         enabled = active,
                         summary = when {
+                            !moduleEnabled -> "模块总开关已关闭，设置暂不生效"
                             !active -> "模块未激活，开关不可用"
                             enabled -> "桌面横条已隐藏"
                             else -> "横条始终显示"

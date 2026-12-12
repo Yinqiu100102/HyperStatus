@@ -644,7 +644,7 @@ public final class StatusBarController {
         boolean enabled = true;
         try {
             enabled = Settings.Global.getInt(sCtx.getContentResolver(),
-                    Config.KEY_SB_ENABLED, 1) != 0;
+                    Config.KEY_SB_ENABLED, 0) != 0;
         } catch (Throwable ignored) {
         }
         try {

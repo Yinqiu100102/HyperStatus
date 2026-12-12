@@ -635,12 +635,8 @@ class MainActivity : ComponentActivity() {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
                     ArrowPreference(
                         title = "小横条功能",
-                        summary = when {
-                            !hookActive -> "模块未激活，设置暂不生效"
-                            // 副标题要看「小横条功能」自己的开关，不能看总开关
-                            rdInt(Config.KEY_PILL_ENABLED, 0) != 0 -> "桌面已隐藏"
-                            else -> "桌面横条显示中"
-                        },
+                        // 固定描述，不显示启用状态
+                        summary = "隐藏桌面底部的手势小横条",
                         onClick = onOpenPillFeature,
                         // 总开关关闭时也允许进入子页（页内开关会置灰并提示），
                         // 否则会变成「关掉总开关后功能页完全点不进去」。
@@ -648,10 +644,8 @@ class MainActivity : ComponentActivity() {
                     )
                     ArrowPreference(
                         title = "状态栏功能",
-                        summary = when {
-                            !hookActive -> "模块未激活，设置暂不生效"
-                            else -> "状态栏图标隐藏、状态栏跟随应用动画"
-                        },
+                        // 固定描述，不显示启用状态
+                        summary = "状态栏图标隐藏、状态栏跟随应用动画",
                         onClick = onOpenStatusBar,
                         enabled = true,
                     )

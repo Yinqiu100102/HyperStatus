@@ -91,7 +91,7 @@ class StatusBarActivity : ComponentActivity() {
     private fun StatusBarScreen() {
         var hidden by remember { mutableStateOf(parseHidden(rdStr(Config.KEY_SB_HIDDEN))) }
         var qsOnly by remember { mutableStateOf(rdInt(Config.KEY_SB_QS_ONLY, 0) != 0) }
-        var enabled by remember { mutableStateOf(rdInt(Config.KEY_SB_ENABLED, 1) != 0) }
+        var enabled by remember { mutableStateOf(rdInt(Config.KEY_SB_ENABLED, 0) != 0) }
         var follow by remember { mutableStateOf(rdInt(Config.KEY_FOLLOW, 0) != 0) }
         var hookActive by remember { mutableStateOf<Boolean?>(null) }
         var moduleEnabled by remember { mutableStateOf(rdInt(Config.KEY_ENABLED, 1) != 0) }
@@ -100,7 +100,7 @@ class StatusBarActivity : ComponentActivity() {
         LaunchedEffect(resumeTick.intValue) {
             hidden = parseHidden(rdStr(Config.KEY_SB_HIDDEN))
             qsOnly = rdInt(Config.KEY_SB_QS_ONLY, 0) != 0
-            enabled = rdInt(Config.KEY_SB_ENABLED, 1) != 0
+            enabled = rdInt(Config.KEY_SB_ENABLED, 0) != 0
             follow = rdInt(Config.KEY_FOLLOW, 0) != 0
             moduleEnabled = rdInt(Config.KEY_ENABLED, 1) != 0
             hookActive = withContext(Dispatchers.IO) {
@@ -241,7 +241,7 @@ class StatusBarActivity : ComponentActivity() {
                             enabled = true
                             var e = wrStr(Config.KEY_SB_HIDDEN, "")
                             if (e == null) e = wrInt(Config.KEY_SB_QS_ONLY, 0)
-                            if (e == null) e = wrInt(Config.KEY_SB_ENABLED, 1)
+                            if (e == null) e = wrInt(Config.KEY_SB_ENABLED, 0)
                             if (e == null) {
                                 e = wrLong(Config.KEY_SB_RESET, System.currentTimeMillis())
                             }
