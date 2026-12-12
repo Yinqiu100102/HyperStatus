@@ -427,15 +427,8 @@ class MainActivity : ComponentActivity() {
         onRecheck: () -> Unit,
         onOpenLsposed: () -> Unit,
         onRestartSystemUI: () -> Unit,
-        refreshing: Boolean = false,
-        onRefresh: (() -> Unit)? = null,
     ) {
-        PageScaffold(
-            title = "HyperStatus",
-            isBlurEnabled = blurEnabled,
-            refreshing = refreshing,
-            onRefresh = onRefresh,
-        ) {
+        PageScaffold(title = "HyperStatus", isBlurEnabled = blurEnabled) {
             item {
                 val dark = isInDarkTheme()
                 val active = activation == Activation.Active
@@ -608,7 +601,7 @@ class MainActivity : ComponentActivity() {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
                     ArrowPreference(
                         title = "打开 LSPosed",
-                        summary = "在模块页启用并勾选「系统框架」「系统界面」作用域",
+                        summary = "在模块页启用并勾选「系统界面」作用域",
                         onClick = onOpenLsposed,
                     )
                     ArrowPreference(
@@ -782,7 +775,7 @@ class MainActivity : ComponentActivity() {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
                     AboutRow("版本", BuildConfig.VERSION_NAME)
                     AboutRow("界面框架", "Miuix 0.9.5-rc05")
-                    AboutRow("作用域", "系统框架 + 系统界面")
+                    AboutRow("作用域", "com.android.systemui")
                 }
             }
 
