@@ -98,6 +98,9 @@ public final class HbfFollow {
         if (sDisplayContent == null) hookDisplayContent();
         hookTransitions();
         ensureThread();
+        probeStub();
+        hookMiuiImpl();
+        hookSurfaceAnimator();
         XLog.i("hbf follow started hooked=" + sHooked + " ctx=" + (sCtx != null)
                 + " dc=" + (sDisplayContent != null));
         // 鍏堝悓姝ュ啓涓€娆★紝纭 Settings 鍐欏叆杩欐潯璺槸閫氱殑
@@ -109,8 +112,64 @@ public final class HbfFollow {
      * 鎷?Context 鍙兘璧般€屽凡缁忓瓨鍦ㄧ殑 Application銆嶃€?     *
      * 缁濆涓嶈兘璋?ActivityThread.systemMain()锛氶偅浼氬嚟绌哄啀寤轰竴涓?ActivityThread锛?     * 鎵撴柇 SystemServer.startOtherServices 鈫?installSystemProviders 鐨勬甯稿簭鍒楋紝
      * 缁撴灉鏄?system_server 鍦ㄨ provider 鏃跺穿鎺夈€佹棤闄愰噸鍚紙宸插疄娴嬭俯杩囪繖涓潙锛夈€?     */
-    private static android.content.Context currentApp() {
+    /**
+     * 探测 MIUI 自己的跟随实现是否可用。
+     *
+     * services.jar 里的 BarFollowAnimationStub 全是空方法（getStatusBarSurfaceControl 直接 return null），
+     * 真实现在 /system_ext/framework/miui-services.jar 的 BarFollowAnimationImpl，
+     * 由 MiuiStubUtil 在运行时替换。这里把实现类名和几个静态门打出来。
+     */
+    private static void probeStub() {
         try {
+            Class<?> stub = XposedHelpers.findClassIfExists(
+                    "com.android.server.wm.BarFollowAnimationStub", sCl);
+            if (stub == null) {
+                sStubInfo = "stub-class-missing";
+                return;
+            }
+            Object inst = call(stub, "getInstance");
+            String implCls = inst == null ? "null" : inst.getClass().getName();
+            StringBuilder sb = new StringBuilder("impl=" + implCls);
+            Class<?> u = XposedHelpers.findClassIfExists(
+                    "com.android.server.wm.BarFollowAnimationUtils", sCl);
+            if (u != null) {
+                sb.append(" lvl=").append(staticInt(u, "computilityLevel"));
+                sb.append(" beyond=").append(staticBool(u, "isBeyondNormalLevel"));
+                sb.append(" noMulti=").append(staticBool(u, "disableMultiBars"));
+            } else {
+                sb.append(" utils-missing");
+            }
+            sStubInfo = sb.toString();
+            XLog.i("hbf stub probe: " + sStubInfo);
+        } catch (Throwable t) {
+            sStubInfo = "probe-err:" + t.getClass().getSimpleName();
+            XLog.e("hbf stub probe", t);
+        }
+    }
+
+    private static Object staticField(Class<?> c, String name) {
+        try {
+            java.lang.reflect.Field f = c.getDeclaredField(name);
+            f.setAccessible(true);
+            return f.get(null);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String staticInt(Class<?> c, String name) {
+        Object v = staticField(c, name);
+        return v instanceof Integer ? String.valueOf(v) : "-";
+    }
+
+    private static String staticBool(Class<?> c, String name) {
+        Object v = staticField(c, name);
+        return v instanceof Boolean ? String.valueOf(v) : "-";
+    }
+
+    private static volatile String sStubInfo = "-";
+
+    private static android.content.Context currentApp() {        try {
             android.app.Application app = android.app.AndroidAppHelper.currentApplication();
             if (app != null) return app;
         } catch (Throwable ignored) {
@@ -176,6 +235,285 @@ public final class HbfFollow {
         } catch (Throwable t) {
             XLog.e("hbf hook dc", t);
         }
+    }
+
+    /**
+     * 挂 MIUI 自己的跟随实现，看它什么时候真正动用状态栏。
+     *
+     * 反编译 miui-services.jar 得到 BarFollowAnimationImpl 的方法表，
+     * 其中 reparentCaptionBar2StatusBarLeash(Transaction, WindowState, SurfaceControl)
+     * 就是「把状态栏 reparent 到 leash」那一步。如果它在转场时被调用，
+     * 说明原生跟随确实在跑，我们可以在同一个事务里补自己的动作；
+     * 如果从不调用，就说明这个机型/模式被门控挡掉了。
+     */
+    private static void hookMiuiImpl() {
+        try {
+            Class<?> impl = XposedHelpers.findClassIfExists(
+                    "com.android.server.wm.BarFollowAnimationImpl", sCl);
+            if (impl == null) {
+                XLog.i("hbf: BarFollowAnimationImpl not found");
+                return;
+            }
+            XposedBridge.hookAllMethods(impl, "reparentCaptionBar2StatusBarLeash",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            sMiuiReparent++;
+                        }
+                    });
+            // 关键：MIUI 自己会为每个应用 task 建 leash，结果是一个 Pair(taskBarSurface, leash)。
+            // 在它刚建好的这一刻把状态栏 reparent 进去，就等于参加它自己的动画事务，
+            // 不会被 WindowManager 的布局覆盖。
+            XposedBridge.hookAllMethods(impl, "onAppTaskBarLeashCreate",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            sMiuiLeashCreate++;
+                            try {
+                                leashFromPair(param.getResult());
+                            } catch (Throwable t) {
+                                XLog.e("hbf leash hook", t);
+                            }
+                        }
+                    });
+            // leash 销毁时挂回原处
+            XposedBridge.hookAllMethods(impl, "onAppTaskBarLeashRemoved",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            sMiuiLeashRemoved++;
+                            try {
+                                restore("leashRemoved");
+                            } catch (Throwable t) {
+                                XLog.e("hbf leash removed", t);
+                            }
+                        }
+                    });
+            XposedBridge.hookAllMethods(impl, "resetBarState",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            sMiuiReset++;
+                            try {
+                                restore("resetBarState");
+                            } catch (Throwable t) {
+                                XLog.e("hbf reset", t);
+                            }
+                        }
+                    });
+            sMiuiHooked = true;
+            XLog.i("hbf: BarFollowAnimationImpl hooked");
+        } catch (Throwable t) {
+            XLog.e("hbf hook miui impl", t);
+        }
+    }
+
+    private static volatile int sMiuiLeashRemoved;
+
+    /**
+     * 从 onAppTaskBarLeashCreate 的返回值 Pair 里取出 leash，把状态栏挂进去。
+     * Pair 一般是 (taskBarSurface, appLeash)，取能用的那个。
+     */
+    private static void leashFromPair(Object result) {
+        if (result == null) {
+            sLastErr = "leash-pair-null";
+            return;
+        }
+        Object a = fieldOf(result, "first");
+        Object b = fieldOf(result, "second");
+        Object leash = pickLeash(a, b);
+        if (leash == null) {
+            sLastErr = "leash-none:" + simple(a) + "/" + simple(b);
+            return;
+        }
+        Object sbSc = statusBarSurface();
+        if (sbSc == null) {
+            sLastErr = "leash-no-sb:" + sLastErr;
+            return;
+        }
+        Object birth = birthSurfaceOfStatusBar();
+        if (birth == null) {
+            sLastErr = "leash-no-birth";
+            return;
+        }
+        if (sReparentedSc != null) restore("leash-restart");
+        Object tx = newTransaction();
+        if (tx == null) return;
+        try {
+            int prevLayer = layerOf(sbSc);
+            call(tx, "setAlpha", new Class<?>[]{android.view.SurfaceControl.class, float.class},
+                    sbSc, followAlpha());
+            call(tx, "setLayer", new Class<?>[]{android.view.SurfaceControl.class, int.class},
+                    sbSc, Integer.MAX_VALUE);
+            call(tx, "reparent", new Class<?>[]{android.view.SurfaceControl.class,
+                    android.view.SurfaceControl.class}, sbSc, leash);
+            call(tx, "apply", new Class<?>[]{});
+            sReparentedSc = sbSc;
+            sBirthParentSc = birth;
+            sSbLayer = prevLayer;
+            sActive = true;
+            sStarted++;
+            sStartAt = System.currentTimeMillis();
+            sLastErr = "-";
+            sLastInfo = "leash ok layer=" + prevLayer;
+            scheduleWatchdog();
+            XLog.i("hbf: reparented into MIUI task leash, prevLayer=" + prevLayer);
+        } catch (Throwable t) {
+            sRestoreFail++;
+            sLastErr = t.getClass().getSimpleName();
+            XLog.e("hbf leash reparent", t);
+        }
+    }
+
+    private static Object pickLeash(Object a, Object b) {
+        String na = a == null ? "" : a.getClass().getName();
+        String nb = b == null ? "" : b.getClass().getName();
+        boolean aOk = na.contains("SurfaceControl");
+        boolean bOk = nb.contains("SurfaceControl");
+        if (aOk && !bOk) return a;
+        if (bOk && !aOk) return b;
+        return a != null ? a : b;
+    }
+
+    /** 状态栏当前父层 surface（用于挂回） */
+    private static Object birthSurfaceOfStatusBar() {
+        Object container = statusBarContainer();
+        return findBirthParentSurface(container);
+    }
+
+    private static volatile boolean sMiuiHooked;
+    private static volatile int sMiuiReparent;
+    private static volatile int sMiuiLeashCreate;
+    private static volatile int sMiuiReset;
+
+    private static volatile int sLeashCreated;
+    private static volatile int sLeashReparented;
+    private static volatile String sLeashInfo = "-";
+
+    /**
+     * 关键钩子：SurfaceAnimator.createAnimationLeash(...) → SurfaceControl
+     *
+     * 这是 WM 真正创建「动画 leash」的地方，而且它带着 WM 自己的 Transaction。
+     * 在这个事务里把状态栏 reparent 进 leash，就和 leash 创建原子生效，
+     * 不会被 WindowManager 后续的布局覆盖——这正是之前用独立事务失败的原因。
+     */
+    private static void hookSurfaceAnimator() {
+        try {
+            Class<?> sa = XposedHelpers.findClassIfExists(
+                    "com.android.server.wm.SurfaceAnimator", sCl);
+            if (sa == null) {
+                sLeashInfo = "sa-missing";
+                return;
+            }
+            XposedBridge.hookAllMethods(sa, "createAnimationLeash", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    sLeashCreated++;
+                    try {
+                        Object animatable = param.args != null && param.args.length > 0
+                                ? param.args[0] : null;
+                        Object leash = param.getResult();
+                        Object wmTx = param.args != null && param.args.length > 2
+                                ? param.args[2] : null;
+                        onLeashCreated(animatable, leash, wmTx);
+                    } catch (Throwable t) {
+                        XLog.e("hbf leash create", t);
+                    }
+                }
+            });
+            XposedBridge.hookAllMethods(sa, "removeLeash", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    restore("removeLeash");
+                }
+            });
+            XposedBridge.hookAllMethods(sa, "cancelAnimation", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    restore("cancelAnimation");
+                }
+            });
+            sLeashInfo = "sa-hooked";
+            XLog.i("hbf: SurfaceAnimator hooked");
+        } catch (Throwable t) {
+            sLeashInfo = "sa-err:" + t.getClass().getSimpleName();
+            XLog.e("hbf hook SurfaceAnimator", t);
+        }
+    }
+
+    private static void onLeashCreated(Object animatable, Object leash, Object wmTx) {
+        if (sLeashCreated <= 10) {
+            sLeashInfo = simple(animatable) + "/leash=" + (leash != null ? 1 : 0);
+            XLog.i("hbf leash animatable=" + simple(animatable)
+                    + " leash=" + simple(leash));
+        }
+        if (leash == null || !isAppAnimatable(animatable)) return;
+        if (!enabled()) return;
+        // 同一个 leash 只挂一次
+        if (sReparentedSc != null && leash == sLastLeash) return;
+
+        Object sbSc = statusBarSurface();
+        if (sbSc == null) {
+            sLastErr = "leash-no-sb";
+            return;
+        }
+        Object birth = birthSurfaceOfStatusBar();
+        if (birth == null) {
+            sLastErr = "leash-no-birth";
+            return;
+        }
+        Object tx = wmTx != null ? wmTx : newTransaction();
+        if (tx == null) return;
+        try {
+            int prevLayer = layerOf(sbSc);
+            // 用 WM 自己的事务，和 leash 创建一起生效
+            call(tx, "setLayer", new Class<?>[]{android.view.SurfaceControl.class, int.class},
+                    sbSc, Integer.MAX_VALUE);
+            call(tx, "reparent", new Class<?>[]{android.view.SurfaceControl.class,
+                    android.view.SurfaceControl.class}, sbSc, leash);
+            if (tx == wmTx) {
+                // 不额外 apply：由 WM 提交这个事务
+            } else {
+                call(tx, "apply", new Class<?>[]{});
+            }
+            sReparentedSc = sbSc;
+            sBirthParentSc = birth;
+            sSbLayer = prevLayer;
+            sLastLeash = leash;
+            sActive = true;
+            sStarted++;
+            sStartAt = System.currentTimeMillis();
+            sLeashReparented++;
+            sLastErr = "-";
+            sLastInfo = "leash " + simple(animatable) + " layer=" + prevLayer;
+            scheduleWatchdog();
+            XLog.i("hbf: reparented sb into WM leash (" + simple(animatable) + ")");
+        } catch (Throwable t) {
+            sRestoreFail++;
+            sLastErr = t.getClass().getSimpleName();
+            XLog.e("hbf leash reparent", t);
+        }
+    }
+
+    private static volatile Object sLastLeash;
+
+    /** 只处理应用侧的动画容器（Task / ActivityRecord），别碰状态栏自己的 leash */
+    private static boolean isAppAnimatable(Object animatable) {
+        if (animatable == null) return false;
+        String n = animatable.getClass().getName();
+        if (!n.startsWith("com.android.server.wm.")) return false;
+        if (n.contains("WindowState")) {
+            // 状态栏/导航栏自己的 leash 不要碰
+            Object attrs = fieldOf(animatable, "mAttrs");
+            Object type = attrs == null ? null : fieldOf(attrs, "type");
+            if (type instanceof Integer) {
+                int t = (Integer) type;
+                if (t == 2000 || t == 2013) return false;
+            }
+            return true;
+        }
+        return n.endsWith("Task") || n.endsWith("ActivityRecord")
+                || n.contains("TaskFragment");
     }
 
     private static void hookTransitions() {
@@ -1122,7 +1460,7 @@ public final class HbfFollow {
                 + " fail=" + sFail
                 + " err=" + sLastErr
                 + " info=" + sLastInfo
-                + " probe=" + sProbeInfo
+                + " probe=" + sProbeInfo + " stub=" + sStubInfo + " miui=" + (sMiuiHooked ? 1 : 0)+ "/" + sMiuiReparent + "/" + sMiuiLeashCreate + "/" + sMiuiReset+ "/" + sMiuiLeashRemoved+ " sa=" + sLeashReparented + "/" + sLeashCreated + " " + sLeashInfo
                 + " types=" + types;
     }
 
