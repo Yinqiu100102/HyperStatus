@@ -11,8 +11,12 @@ android {
         applicationId = "btm.m.hyperstatus"
         minSdk = 35
         targetSdk = 37
-        versionCode = 144
-        versionName = "0.10.4"
+                // versionCode 只是「安装序号」：Android 要求覆盖安装时递增，
+        // 所以它跟对外版本号解耦，改动编译出包时按需 +1 即可。
+        versionCode = 145
+                // 对外版本号：测试期用 0.1.x-rcNN 这种语义化写法，
+        // 只有功能真正可用（比如状态栏跟随做完）才推进到下一个 0.1.x。
+        versionName = "0.1.1-rc01"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
