@@ -3,6 +3,14 @@ package btm.m.hyperstatus;
 public final class Config {
     public static final String KEY_ENABLED = "hidepill_enabled";
     public static final String KEY_PKGS = "hidepill_pkgs";
+    /**
+     * 桌面隐藏小横条的功能开关，1 = 启用。
+     *
+     * 注意：这里是**功能开关**，和 KEY_ENABLED（首页「启用模块」总开关）是两回事。
+     * 以前这一页直接读写 KEY_ENABLED，导致「打开总开关 = 顺带打开小横条隐藏」、
+     * 「关掉小横条 = 顺带关掉整个模块」，属于键复用 bug。
+     */
+    public static final String KEY_PILL_ENABLED = "hidepill_pill_enabled";
     /** 淡入淡出时长，毫秒；0 = 立即切换 */
     public static final String KEY_FADE = "hidepill_fade_ms";
     /** 状态栏图标隐藏功能总开关，1 = 启用 */

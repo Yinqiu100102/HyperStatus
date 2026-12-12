@@ -270,8 +270,15 @@ public final class PillController {
 
         boolean enabled;
         try {
-            enabled = Settings.Global.getInt(sCtx.getContentResolver(),
+            // 需要同时满足：首页「启用模块」总开关 + 「小横条功能」自己的开关。
+            // 两者曾经共用一个键，导致打开总开关就顺带启用了小横条隐藏。
+            boolean master = Settings.Global.getInt(sCtx.getContentResolver(),
                     Config.KEY_ENABLED, 1) != 0;
+            // 默认关：打开「启用模块」不应该顺带把桌面小横条藏起来，
+            // 需要用户在小横条功能页里自己打开。
+            boolean pill = Settings.Global.getInt(sCtx.getContentResolver(),
+                    Config.KEY_PILL_ENABLED, 0) != 0;
+            enabled = master && pill;
         } catch (Throwable t) {
             enabled = true;
         }

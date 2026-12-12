@@ -71,7 +71,7 @@ class PillFeatureActivity : ComponentActivity() {
 
     @Composable
     private fun PillFeatureScreen() {
-        var enabled by remember { mutableStateOf(rdInt(Config.KEY_ENABLED, 1) != 0) }
+        var enabled by remember { mutableStateOf(rdInt(Config.KEY_PILL_ENABLED, 0) != 0) }
         var fade by remember {
             mutableIntStateOf(
                 rdInt(Config.KEY_FADE, Config.DEFAULT_FADE).coerceIn(0, Config.MAX_FADE),
@@ -117,7 +117,7 @@ class PillFeatureActivity : ComponentActivity() {
                         checked = enabled,
                         onCheckedChange = { v ->
                             enabled = v
-                            err = wrInt(Config.KEY_ENABLED, if (v) 1 else 0)
+                            err = wrInt(Config.KEY_PILL_ENABLED, if (v) 1 else 0)
                         },
                         title = "桌面隐藏小横条",
                         enabled = active,
