@@ -188,6 +188,11 @@ public final class FollowNative {
         } catch (Throwable t) {
             XLog.e("follow native probe", t);
         }
+        try {
+            hookAppearance();
+        } catch (Throwable t) {
+            XLog.e("follow appearance", t);
+        }
         sHooked = true;
         XLog.i("follow hooked capture=" + sCapture + " sigs=" + sSigs);
         startWatchdog();
@@ -393,6 +398,27 @@ public final class FollowNative {
         } catch (Throwable t) {
             sb.append(" err=").append(shortOf(t));
         }
+        // 顺手把 DisplayPolicy 里 appearance 相关的整型字段全 dump 出来，找真源
+        try {
+            Object policy = sDisplayPolicy;
+            if (policy != null) {
+                Field[] fs = policy.getClass().getDeclaredFields();
+                StringBuilder ap = new StringBuilder(" fields:");
+                for (int i = 0; i < fs.length; i++) {
+                    String n = fs[i].getName();
+                    if (fs[i].getType() != int.class) continue;
+                    String ln = n.toLowerCase();
+                    if (!ln.contains("appear") && !ln.contains("systembar")) continue;
+                    try {
+                        fs[i].setAccessible(true);
+                        ap.append(' ').append(n).append('=').append(fs[i].get(policy));
+                    } catch (Throwable ignored) {
+                    }
+                }
+                sb.append(ap);
+            }
+        } catch (Throwable ignored) {
+        }
         sAppBarPrep = sb.toString();
         event("P:" + sAppBarPrep);
         XLog.i("follow appbar prep: " + sAppBarPrep);
@@ -405,6 +431,41 @@ public final class FollowNative {
      * 画的是 Home 栏的实时内容，所以图标、时间、电量、超级岛都是真的。
      */
     private static volatile Object sContentParent;
+    /** 4x5 颜色矩阵（SurfaceControl.setColor）：反相，用来把白图标变深色。 */
+    private static final float[] INVERT = new float[]{
+            -1f, 0f, 0f, 0f, 255f,
+            0f, -1f, 0f, 0f, 255f,
+            0f, 0f, -1f, 0f, 255f,
+            0f, 0f, 0f, 1f, 0f};
+    private static volatile int sAppearance = -1;
+    private static volatile String sAppearancePair = "-";
+    /** WM 真正下发的系统栏 appearance（真源）。 */
+    private static volatile int sSysAppearance = -1;
+    private static volatile int sSysAppearanceHits;
+
+    /** 读某个窗口请求的 insets appearance 位。 */
+    private static int appearanceOf(Object win) {
+        try {
+            Object attrs = field(win, "mAttrs");
+            Object flags = attrs == null ? null : field(attrs, "insetsFlags");
+            Object ap = flags == null ? null : field(flags, "appearance");
+            return ap instanceof Integer ? ((Integer) ap).intValue() : -1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /** 把 appearance 里的明暗位应用到镜像层：浅色背景（要深色图标）时反相。 */
+    private static void applyTint(Object tx, Object surface, int appearance, int mask) {
+        if (tx == null || surface == null) return;
+        try {
+            boolean light = appearance >= 0 && (appearance & mask) != 0;
+            if (light) {
+                call(tx, "setColor", new Object[]{surface, INVERT});
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
     private static String attachBarContent() {
         try {
@@ -432,9 +493,14 @@ public final class FollowNative {
             call(tx, "setAlpha", new Object[]{mirror, Float.valueOf(1f)});
             call(tx, "setLayer", new Object[]{mirror, Integer.valueOf(COPY_LAYER)});
             call(tx, "setPosition", new Object[]{mirror, Float.valueOf(0f), Float.valueOf(0f)});
+            // 明暗：镜像源是 Home 栏，就按 Home 栏拿到的 appearance 反相（8 = LIGHT_STATUS_BARS）
+            int ap = sSysAppearance >= 0 ? sSysAppearance : appearanceOf(sStatusWindow);
+            sAppearance = ap;
+            sAppearancePair = "sys" + ap;
+            applyTint(tx, mirror, ap, 8);
             call(tx, "apply");
             sContentParent = appSurface;
-            return "ok";
+            return "ok ap=" + sAppearancePair;
         } catch (Throwable t) {
             return "err:" + shortOf(t);
         }
@@ -459,7 +525,11 @@ public final class FollowNative {
                 return;
             }
             Object navToken = field(navWin, "mToken");
-            Object navSurface = navToken == null ? null : call(navToken, "getSurfaceControl");
+            // 镜像源必须是「窗口表面」：镜像 window token 容器表面根本不出图
+            Object navSurface = call(navWin, "getSurfaceControl");
+            if (navSurface == null) {
+                navSurface = navToken == null ? null : call(navToken, "getSurfaceControl");
+            }
             if (navSurface == null) {
                 sNavBranch = "nav:no-surface";
                 return;
@@ -495,6 +565,9 @@ public final class FollowNative {
             call(tx, "setLayer", new Object[]{mirror, Integer.valueOf(COPY_LAYER - 1)});
             call(tx, "setPosition", new Object[]{mirror,
                     Float.valueOf(offX), Float.valueOf(offY)});
+            // 16 = LIGHT_NAVIGATION_BARS（浅色背景要深色小横条）
+            int ap = sSysAppearance >= 0 ? sSysAppearance : appearanceOf(sAppWindow);
+            applyTint(tx, mirror, ap, 16);
             call(tx, "apply");
             sNavActive = new Object[]{mirror, navSurface, Integer.valueOf(lastLayer),
                     Integer.valueOf(offX), Integer.valueOf(offY),
@@ -602,6 +675,47 @@ public final class FollowNative {
                     }
                 }
             }, 3000L + i * 2500L);
+        }
+    }
+
+    /**
+     * 抓 WM 真正下发的系统栏 appearance。
+     *
+     * 本机 WindowState.mAttrs.insetsFlags.appearance 恒为 0（不是真源），
+     * DisplayPolicy 算完之后通过 StatusBarManagerService.onSystemBarAttributesChanged
+     * 下发给 SystemUI，这里的第二个参数才是应用请求的 appearance：
+     *   bit3 (8)  = LIGHT_STATUS_BARS      浅色背景 → 状态栏要深色图标
+     *   bit4 (16) = LIGHT_NAVIGATION_BARS  浅色背景 → 小横条要深色
+     */
+    private static void hookAppearance() {
+        Class<?> sbm = XposedHelpers.findClassIfExists(
+                "com.android.server.wm.StatusBarManagerService", sCl);
+        if (sbm == null) {
+            sbm = XposedHelpers.findClassIfExists("com.android.server.statusbar.StatusBarManagerService", sCl);
+        }
+        if (sbm == null) {
+            sNativeErr = sNativeErr + " no-SBM";
+            return;
+        }
+        try {
+            XposedBridge.hookAllMethods(sbm, "onSystemBarAttributesChanged", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        Object[] a = param.args;
+                        if (a == null || a.length < 2) return;
+                        if (!(a[1] instanceof Integer)) return;
+                        sSysAppearance = ((Integer) a[1]).intValue();
+                        sSysAppearanceHits++;
+                        sContentParent = null;   // 让内容重挂一次，把新配色写进镜像层
+                        attachBarContent();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            XLog.i("follow: appearance hook ok");
+        } catch (Throwable t) {
+            sNativeErr = sNativeErr + " appH:" + shortOf(t);
         }
     }
 
@@ -1418,6 +1532,7 @@ public final class FollowNative {
                 + " fnAB=" + (sAppBarWindow != null ? 1 : 0) + " " + sAppBarPrep
                 + " fnM=" + topCalls() + " fnRt=" + sRoute
                 + " fnNav=" + sNavAtt + "/" + (sNavWindow != null ? 1 : 0) + " " + sNavBranch
+                + " fnAp=" + sAppearancePair + "/h" + sSysAppearanceHits
                 + " fnEv=" + eventRing();
     }
 

@@ -145,6 +145,7 @@ final class FollowAppBar {
         }
         if (ctx == null) return;
         String msg = "made=" + (sCreated ? 1 : 0) + " retry=" + (sRetrying ? 1 : 0)
+                + " apHits=" + sApHits + " apLast=" + sApLast
                 + " state=" + sState + (t == null ? "" : " ex=" + t);
         try {
             android.provider.Settings.Global.putString(
@@ -406,6 +407,44 @@ final class FollowAppBar {
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    private static volatile int sApHits;
+    private static volatile int sApLast = -1;
+
+    /**
+     * 在 SystemUI 里看外观回调有没有真的到达（以及带的是哪个 appearance）。
+     * 只用于诊断：WM 下发的 appearance 若根本到不了 SystemUI，图标就不会变色。
+     */
+    static void hookAppearanceReceiver(ClassLoader cl, android.content.Context ctx) {
+        String[] names = {
+                "com.android.systemui.statusbar.phone.CentralSurfacesImpl",
+                "com.android.systemui.statusbar.StatusBar",
+                "com.android.systemui.statusbar.phone.StatusBar"
+        };
+        for (int i = 0; i < names.length; i++) {
+            Class<?> c = XposedHelpers.findClassIfExists(names[i], cl);
+            if (c == null) continue;
+            try {
+                XposedBridge.hookAllMethods(c, "onSystemBarAttributesChanged", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            Object[] a = param.args;
+                            if (a != null && a.length > 1 && a[1] instanceof Integer) {
+                                sApLast = ((Integer) a[1]).intValue();
+                                sApHits++;
+                                publish(null);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                XLog.i("appbar: appearance receiver hooked on " + names[i]);
+            } catch (Throwable t) {
+                XLog.e("appbar appearance hook " + names[i], t);
+            }
+        }
     }
 
     static String summary() {
