@@ -222,9 +222,17 @@ final class FollowAppBar {
             XLog.e("appbar paramsForRotation", t);
         }
         WindowManager.LayoutParams lp = main;
-        // 内容先留空（透明），像素由 system_server 挂镜像表面进来
+        // 内容先留空（透明），像素由 system_server 挂镜像表面进来。
+        // 调试键 hidepill_appbar_probe=1 时刷成纯红：用来判断这块栏在应用里有没有被显示出来。
         View root = new View(winCtx);
-        root.setBackgroundColor(Color.TRANSPARENT);
+        boolean probe = false;
+        try {
+            probe = android.provider.Settings.Global.getInt(
+                    winCtx.getContentResolver(), "hidepill_appbar_probe", 0) != 0;
+        } catch (Throwable ignored) {
+        }
+        root.setBackgroundColor(probe ? 0xFFFF0000 : Color.TRANSPARENT);
+        if (probe) sState = "probe-red";
         sRoot = root;
         sWm = wm;
         sMainLp = lp;
