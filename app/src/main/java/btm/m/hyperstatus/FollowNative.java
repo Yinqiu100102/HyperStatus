@@ -60,7 +60,7 @@ public final class FollowNative {
     /** 同一段动画里不重复挂载。 */
     private static final long REATTACH_GUARD_MS = 1200L;
     /** 挂上之后最迟什么时候强制收尾（兜底）。 */
-    private static final long SAFETY_MS = 600L;
+    private static final long SAFETY_MS = 1200L;
     /** 兜底超时：超过这个时间还没收到收尾事件就直接还原。 */
     private static final long ACTIVE_TIMEOUT_MS = 2500L;
 
@@ -284,10 +284,11 @@ public final class FollowNative {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             sAnimEnd++;
+                            final Object animator = param.thisObject;
                             MAIN.postDelayed(new Runnable() {
                                 @Override
                                 public void run() {
-                                    restore("animEnd");
+                                    restore("animEnd", animator);
                                 }
                             }, 40L);
                         }
@@ -311,10 +312,11 @@ public final class FollowNative {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
+                        final Object trObj = param.thisObject;
                         MAIN.postDelayed(new Runnable() {
                             @Override
                             public void run() {
-                                restore("finish");
+                                restore("finish", trObj);
                             }
                         }, 60L);
                     }
@@ -328,7 +330,8 @@ public final class FollowNative {
             XposedBridge.hookMethod(m, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    restore("legacyRestore");
+                    // 官方恢复导航栏 = 本次开合动画收尾，直接收（钥匙不限制）
+                    restore("legacyRestore", null);
                 }
             });
         } catch (Throwable ignored) {
@@ -339,10 +342,11 @@ public final class FollowNative {
             XposedBridge.hookMethod(m, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
+                    final Object trObj = param.thisObject;
                     MAIN.postDelayed(new Runnable() {
                         @Override
                         public void run() {
-                            restore("abort");
+                            restore("abort", trObj);
                         }
                     }, 400L);
                 }
@@ -395,13 +399,33 @@ public final class FollowNative {
                 continue;
             }
             Object container = field(c, "mContainer");
-            Object sc = container == null ? null : call(container, "getSurfaceControl");
+            String cname = container == null ? "null" : container.getClass().getSimpleName();
+            // 只跟任务级容器：DisplayArea/DisplayContent 的变化跟应用窗口动画无关，
+            // 挂上去复制条不会动，还会让真栏被白移走一次（用户看到的就是「闪一下」）。
+            if (container == null || !container.getClass().getName().endsWith("Task")) {
+                if (first) {
+                    first = false;
+                    event("C:" + c.getClass().getSimpleName() + " m" + mode + " c" + cname);
+                }
+                continue;
+            }
+            // 只跟应用任务：桌面(HOME=2)/最近任务(RECENTS=3)/Dream(5) 都是任务，
+            // 但它们不是「应用卡片」，状态栏跟着桌面走就完全不搭。
+            int atype = intOf(call(container, "getActivityType"));
+            if (atype != 1) {
+                if (first) {
+                    first = false;
+                    event("C:" + c.getClass().getSimpleName() + " m" + mode + " c" + cname
+                            + " t" + atype);
+                }
+                continue;
+            }
+            Object sc = call(container, "getSurfaceControl");
             if (sc == null) sc = call(c, "getLeash");
             if (first) {
                 first = false;
-                event("C:" + c.getClass().getSimpleName() + " m" + mode
-                        + " c" + (container == null ? "-"
-                        : container.getClass().getSimpleName()) + " s" + (sc != null));
+                event("C:" + c.getClass().getSimpleName() + " m" + mode + " c" + cname
+                        + " t" + atype + " s" + (sc != null));
             }
             if (sc == null) continue;
             if (mode == 1 || mode == 3) {
@@ -422,22 +446,36 @@ public final class FollowNative {
         // 只按 mode 猜会错 —— 打开应用时桌面是 TO_BACK(2)、应用是 TO_FRONT(3)，两种 mode 同时存在。
         Object controller = field(transition, "mController");
         boolean navAttached = bool(controller, "mNavigationBarAttachedToApp");
-        boolean useClose = navAttached && closeParent != null;
-        if (!useClose && openParent == null) useClose = closeParent != null;
+        // 应用任务里出现 CLOSE/TO_BACK 就是关闭方向；出现 OPEN/TO_FRONT 就是打开方向。
+        // （桌面任务已在上面被 activityType 过滤掉，所以这里不会再把桌面当目标。）
+        boolean useClose = closeParent != null && (openParent == null || navAttached);
         Object parent = useClose ? closeParent : openParent;
+        // 优先挂「应用主窗口表面」：Task 表面层级链不一定把我们的层画出来（实测有的 ROM 挂上去看不见），
+        // 而窗口表面是实测能渲染的那个父层，同时它也在 WM 的动画子树里。
+        Object aw = sAppWindow;
+        Object awSurface = aw == null ? null : call(aw, "getSurfaceControl");
+        if (awSurface != null) {
+            boolean awFullscreen = true;
+            Object awWm = call(aw, "getWindowingMode");
+            if (awWm instanceof Integer) {
+                int m = ((Integer) awWm).intValue();
+                awFullscreen = (m == 1 || m == 0);
+            }
+            if (awFullscreen) parent = awSurface;
+        }
         event("S:" + (useClose ? "close" : "open") + open + "/" + close
                 + " nav" + (navAttached ? 1 : 0));
         if (parent == null) {
             sLastBranch = "ready:no-parent open=" + open + " close=" + close;
             return;
         }
-        attach(parent, tx, useClose ? "close" : "open", 0, 0);
+        attach(parent, tx, useClose ? "close" : "open", 0, 0, null, transition);
     }
 
     /** 兜底：窗口级动画。只跟应用主窗口（type=1），状态栏/面板一律不跟。 */
     private static void onAnimStart(Object animator, Object tx) {
         if (!enabled()) {
-            if (sActive != null) restore("disabled");
+            if (sActive != null) restore("disabled", null);
             return;
         }
         Object target = field(animator, "mAnimatable");
@@ -488,7 +526,7 @@ public final class FollowNative {
             sLastBranch = "anim:no-parent";
             return;
         }
-        attach(parent, tx, tag, offX, offY);
+        attach(parent, tx, tag, offX, offY, animator, null);
     }
 
     // ================================================================ 挂 / 还原
@@ -498,7 +536,8 @@ public final class FollowNative {
      *
      * @param tx 本次过渡/动画的事务；为 null 时自建并 apply
      */
-    private static void attach(Object parent, Object tx, String tag, int offX, int offY) {
+    private static void attach(Object parent, Object tx, String tag, int offX, int offY,
+                               Object sourceAnimator, Object sourceTransition) {
         Object[] cur = sActive;
         if (cur != null
                 && System.currentTimeMillis() - ((Long) cur[5]).longValue() < REATTACH_GUARD_MS) {
@@ -548,26 +587,29 @@ public final class FollowNative {
         call(use, "show", new Object[]{mirror});
         call(use, "setAlpha", new Object[]{mirror, Float.valueOf(1f)});
         call(use, "setLayer", new Object[]{mirror, Integer.valueOf(COPY_LAYER)});
+        final boolean hold = holdOn();
         call(use, "setPosition", new Object[]{mirror,
-                Float.valueOf(offX), Float.valueOf(offY)});
+                Float.valueOf(offX), Float.valueOf(offY + (hold ? 200 : 0))});
         if (own) call(use, "apply");
 
+        // [0]mirror [1]statusSurface [2]lastLayer [3]posX [4]posY [5]time [6]tag
+        // [7]挂在哪个 SurfaceAnimator 上 [8]挂在哪个 Transition 上（收尾时用来对号）
         final Object[] mine = new Object[]{mirror, statusSurface, Integer.valueOf(lastLayer),
                 Integer.valueOf(posX), Integer.valueOf(posY),
-                Long.valueOf(System.currentTimeMillis()), tag};
+                Long.valueOf(System.currentTimeMillis()), tag, sourceAnimator, sourceTransition};
         sActive = mine;
         sAttachCount++;
         sLastBranch = "attach(" + tag + ") layer=" + lastLayer + " pos=" + posX + "," + posY
                 + " off=" + offX + "," + offY;
-        event("A:" + tag);
+        event("A:" + tag + " " + parent.getClass().getSimpleName());
         sLastErr = "-";
         startHiddenLoop(mine);
         MAIN.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (sActive == mine) restore("timer");
+                if (sActive == mine) restore("timer", null);
             }
-        }, SAFETY_MS);
+        }, hold ? 20000L : SAFETY_MS);
     }
 
     /** 真栏被移出屏幕后 WM 每帧还会自己写位置；每 16ms 重写一次，保证过渡期间不露头。 */
@@ -593,9 +635,21 @@ public final class FollowNative {
         MAIN.postDelayed(r, 16L);
     }
 
-    private static void restore(String why) {
+    /**
+     * 收尾。
+     *
+     * @param source 触发收尾的对象（SurfaceAnimator 或 Transition）。非空时只有「挂载它的那个」
+     *               才能收尾 —— 否则任何别的窗口动画结束都会把刚挂上的复制条撤掉（表现为只闪一下）。
+     */
+    private static void restore(String why, Object source) {
         Object[] a = sActive;
         if (a == null) return;
+        // 调试：hold 打开时不做任何收尾，方便截图确认复制条位置（清掉 hold 后看门狗会还原）
+        if (holdOn() && !"disabled".equals(why)) return;
+        if (source != null) {
+            boolean match = a[7] == source || a[8] == source;
+            if (!match) return;
+        }
         sActive = null;
         Object mirror = a[0];
         Object original = a[1];
@@ -721,6 +775,17 @@ public final class FollowNative {
 
     // ================================================================ 开关 / 看门狗 / 诊断
 
+    /** 调试键：1 = 挂上后不收尾，并把复制条下移 200px（截图验证渲染用）。 */
+    private static boolean holdOn() {
+        if (sCtx == null) return false;
+        try {
+            return Settings.Global.getInt(sCtx.getContentResolver(),
+                    "hidepill_follow_hold", 0) != 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static boolean enabled() {
         if (sCtx == null) return false;
         try {
@@ -738,8 +803,9 @@ public final class FollowNative {
                     Object[] a = sActive;
                     if (a != null) {
                         long born = ((Long) a[5]).longValue();
-                        if (System.currentTimeMillis() - born > ACTIVE_TIMEOUT_MS) {
-                            restore("timeout");
+                        if (!holdOn()
+                                && System.currentTimeMillis() - born > ACTIVE_TIMEOUT_MS) {
+                            restore("timeout", null);
                         }
                     }
                 } catch (Throwable t) {
