@@ -525,57 +525,80 @@ public final class FollowNative {
                 return;
             }
             Object navToken = field(navWin, "mToken");
-            // 镜像源必须是「窗口表面」：镜像 window token 容器表面根本不出图
-            Object navSurface = call(navWin, "getSurfaceControl");
-            if (navSurface == null) {
-                navSurface = navToken == null ? null : call(navToken, "getSurfaceControl");
-            }
-            if (navSurface == null) {
+            // 镜像源：窗口表面（真正画内容的那层）
+            Object mirrorSource = call(navWin, "getSurfaceControl");
+            // 隐藏对象：token 容器表面（和镜像源必须是不同表面！同一表面会让镜像也变透明）
+            Object hideSurface = navToken == null ? null : call(navToken, "getSurfaceControl");
+            if (mirrorSource == null) mirrorSource = hideSurface;
+            if (hideSurface == null) hideSurface = mirrorSource;
+            if (mirrorSource == null) {
                 sNavBranch = "nav:no-surface";
                 return;
             }
-            if (sNavMirror == null || sNavMirrorSource != navSurface) {
-                sNavMirror = createMirror(navSurface);
-                sNavMirrorSource = navSurface;
+            if (sNavMirror == null || sNavMirrorSource != mirrorSource) {
+                sNavMirror = createMirror(mirrorSource);
+                sNavMirrorSource = mirrorSource;
             }
             Object mirror = sNavMirror;
             if (mirror == null) {
                 sNavBranch = "nav:no-mirror";
                 return;
             }
-            Object navFrame = call(navWin, "getFrame");
-            int offX = 0;
-            int offY = 0;
-            if (navFrame != null) {
-                offX = rectLeft(navFrame);
-                offY = rectTop(navFrame);
+            // 父层：应用主窗口表面（和状态栏内容同一路径，已验证能渲染）
+            Object appWinSurface = sAppWindow == null ? null
+                    : call(sAppWindow, "getSurfaceControl");
+            Object attachParent = appWinSurface != null ? appWinSurface : parent;
+            Object frame = call(navWin, "getFrame");
+            int navX = rectLeft(frame);
+            int navY = rectTop(frame);
+            int navH = rectBottom(frame) - rectTop(frame);
+            if (navH <= 0) navH = 55;
+            // 目标表面（应用任务）的可视区域：全屏时就是 (0,0)-(1080,2160)
+            Object appBounds = null;
+            try {
+                if (sAppWindow != null) {
+                    appBounds = call(sAppWindow, "getFrame");
+                }
+                if (appBounds == null) appBounds = call(attachParent, "getBounds");
+            } catch (Throwable ignored) {
             }
-            int lastLayer = intOf(call(navToken, "getLastLayer"));
+            int appLeft = appBounds == null ? 0 : rectLeft(appBounds);
+            int appTop = appBounds == null ? 0 : rectTop(appBounds);
+            int appBottom = appBounds == null ? 2160 : rectBottom(appBounds);
+            Object dcObj = field(navWin, "mDisplayContent");
+            if (appBounds == null) {
+                appLeft = 0;
+                appTop = 0;
+                appBottom = navY + navH;
+            }
+            int copyX = navX - appLeft;
+            if (copyX < 0) copyX = 0;
+            int copyY = (appBottom - appTop) >= navH ? (appBottom - appTop - navH)
+                    : (navY - appTop);
+            if (copyY < 0) copyY = 0;
+            int navLayer = intOf(call(navToken, "getLastLayer"));
             Object tx = newTransaction();
             if (tx == null) {
                 sNavBranch = "nav:no-tx";
                 return;
             }
-            // 真导航栏用 alpha 隐藏（位置绝不动）：让它"进卡片"，否则它会一直压在卡片上方。
-            call(tx, "setAlpha", new Object[]{navSurface, Float.valueOf(0f)});
-            // 镜像挂到应用窗口，位置取导航栏在屏幕上的位置（相对窗口原点）
-            call(tx, "reparent", new Object[]{mirror, parent});
-            call(tx, "show", new Object[]{mirror});
-            call(tx, "setAlpha", new Object[]{mirror, Float.valueOf(1f)});
-            call(tx, "setLayer", new Object[]{mirror, Integer.valueOf(COPY_LAYER - 1)});
+            // 镜像挂到应用任务表面底部、最高层
+            call(tx, "reparent", new Object[]{mirror, attachParent});
             call(tx, "setPosition", new Object[]{mirror,
-                    Float.valueOf(offX), Float.valueOf(offY)});
-            // 16 = LIGHT_NAVIGATION_BARS（浅色背景要深色小横条）
-            int ap = sSysAppearance >= 0 ? sSysAppearance : appearanceOf(sAppWindow);
-            applyTint(tx, mirror, ap, 16);
+                    Float.valueOf(copyX), Float.valueOf(copyY)});
+            call(tx, "setLayer", new Object[]{mirror, Integer.valueOf(COPY_LAYER)});
+            call(tx, "setAlpha", new Object[]{mirror, Float.valueOf(0f)});
+            call(tx, "show", new Object[]{mirror});
             call(tx, "apply");
-            sNavActive = new Object[]{mirror, navSurface, Integer.valueOf(lastLayer),
-                    Integer.valueOf(offX), Integer.valueOf(offY),
-                    Long.valueOf(System.currentTimeMillis())};
+            sNavActive = new Object[]{mirror, hideSurface, Integer.valueOf(navLayer),
+                    Integer.valueOf(copyX), Integer.valueOf(copyY),
+                    Long.valueOf(System.currentTimeMillis()), mirrorSource};
             sNavAtt++;
-            sNavBranch = "nav:attached(" + tag + ") pos=" + offX + "," + offY;
-            sLastErr = "-";
-            // 真导航栏不隐藏，不需要 16ms 重写循环
+            sNavBranch = "nav:attached(" + tag + ") copy=" + copyX + "," + copyY
+                    + " navH=" + navH;
+            // 真栏 160ms 淡出，镜像 200ms 淡入（和 HBF 一致）
+            fade(hideSurface, 1f, 0f, 160);
+            fade(mirror, 0f, 1f, 200);
             final Object[] mine = sNavActive;
             MAIN.postDelayed(new Runnable() {
                 @Override
@@ -586,6 +609,32 @@ public final class FollowNative {
         } catch (Throwable t) {
             sNavBranch = "nav:err:" + shortOf(t);
         }
+    }
+
+    /** 逐帧写 alpha（自建事务 + apply），20ms 一步。 */
+    private static void fade(final Object surface, final float from, final float to,
+                             final int durationMs) {
+        if (surface == null) return;
+        final int steps = Math.max(2, durationMs / 20);
+        final int[] i = {0};
+        Runnable r = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    float a = from + (to - from) * (((float) i[0]) / steps);
+                    if (i[0] >= steps) a = to;
+                    Object tx = newTransaction();
+                    if (tx != null) {
+                        call(tx, "setAlpha", new Object[]{surface, Float.valueOf(a)});
+                        call(tx, "apply");
+                    }
+                } catch (Throwable ignored) {
+                }
+                i[0]++;
+                if (i[0] <= steps) MAIN.postDelayed(this, 20L);
+            }
+        };
+        MAIN.postDelayed(r, 0L);
     }
 
     /** 隐藏期间每 16ms 重写「真导航栏在屏幕外」。 */
@@ -614,186 +663,88 @@ public final class FollowNative {
         if (a == null) return;
         sNavActive = null;
         Object mirror = a[0];
-        Object navSurface = a[1];
-        int lastLayer = intOf(a[2]);
-        int posX = intOf(a[3]);
-        int posY = intOf(a[4]);
-        Object navWin = sNavWindow;
-        if (navWin != null) {
-            Object f = call(navWin, "getFrame");
-            if (f != null) {
-                posX = rectLeft(f);
-                posY = rectTop(f);
-            }
-            Object tok = field(navWin, "mToken");
-            Object lyr = tok == null ? null : call(tok, "getLastLayer");
-            if (lyr instanceof Integer) lastLayer = ((Integer) lyr).intValue();
-        }
+        Object hideSurface = a[1];
         try {
             Object tx = newTransaction();
-            if (tx != null) {
-                if (mirror != null) call(tx, "hide", new Object[]{mirror});
-                if (navSurface != null) {
-                    call(tx, "show", new Object[]{navSurface});
-                    call(tx, "setAlpha", new Object[]{navSurface, Float.valueOf(1f)});
-                    call(tx, "setPosition", new Object[]{navSurface,
-                            Float.valueOf(0f), Float.valueOf(0f)});
-                }
+            if (tx != null && mirror != null) {
+                call(tx, "hide", new Object[]{mirror});
                 call(tx, "apply");
             }
-            sNavBranch = "nav:restore(" + why + ") pos=" + posX + "," + posY;
+            // 真栏淡回可见
+            fade(hideSurface, 0f, 1f, 200);
+            Object navWin = sNavWindow;
+            if (navWin != null) {
+                Object tok = field(navWin, "mToken");
+                Object sfc = tok == null ? null : call(tok, "getSurfaceControl");
+                if (sfc != null) {
+                    Object tx2 = newTransaction();
+                    if (tx2 != null) {
+                        call(tx2, "show", new Object[]{sfc});
+                        call(tx2, "setPosition", new Object[]{sfc,
+                                Float.valueOf(0f), Float.valueOf(0f)});
+                        call(tx2, "apply");
+                    }
+                }
+            }
+            sNavBranch = "nav:restore(" + why + ")";
         } catch (Throwable t) {
             sNavBranch = "nav:restore-err:" + shortOf(t);
         }
     }
 
     /**
-     * 开机救场：把导航栏容器的 alpha 强制拉回 1。
+     * 抓系统栏 appearance 的真源。
      *
-     * 之前用 alpha 隐藏真导航栏，收尾没写回来会导致小横条永久消失；
-     * 这里在启动后多次补一次 alpha=1 + 位置归位，保证小横条一定在。
-     */
-    private static void healNavBar() {
-        for (int i = 0; i < 4; i++) {
-            MAIN.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        Object navWin = sNavWindow;
-                        if (navWin == null) return;
-                        Object token = field(navWin, "mToken");
-                        Object surface = token == null ? null : call(token, "getSurfaceControl");
-                        if (surface == null) return;
-                        Object lyr = call(token, "getLastLayer");
-                        int layer = lyr instanceof Integer ? ((Integer) lyr).intValue() : 0;
-                        Object tx = newTransaction();
-                        if (tx == null) return;
-                        call(tx, "show", new Object[]{surface});
-                        call(tx, "setAlpha", new Object[]{surface, Float.valueOf(1f)});
-                        call(tx, "setPosition", new Object[]{surface,
-                                Float.valueOf(0f), Float.valueOf(0f)});
-                        if (layer > 0) {
-                            call(tx, "setLayer", new Object[]{surface, Integer.valueOf(layer)});
-                        }
-                        call(tx, "apply");
-                        sNavBranch = "nav:heal alpha=1";
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }, 3000L + i * 2500L);
-        }
-    }
-
-    /**
-     * 抓 WM 真正下发的系统栏 appearance。
-     *
-     * 本机 WindowState.mAttrs.insetsFlags.appearance 恒为 0（不是真源），
-     * DisplayPolicy 算完之后通过 StatusBarManagerService.onSystemBarAttributesChanged
-     * 下发给 SystemUI，这里的第二个参数才是应用请求的 appearance：
-     *   bit3 (8)  = LIGHT_STATUS_BARS      浅色背景 → 状态栏要深色图标
-     *   bit4 (16) = LIGHT_NAVIGATION_BARS  浅色背景 → 小横条要深色
+     * 本机 WindowState.mAttrs.insetsFlags.appearance 恒为 0，真正算出来的值在
+     * DisplayPolicy.mLastAppearance 上（updateSystemBarAttributes 里写）。
+     * 这里 hook 该方法，把它读出来，再按 LIGHT_STATUS_BARS(8) / LIGHT_NAVIGATION_BARS(16)
+     * 决定镜像层是否反相。
      */
     private static void hookAppearance() {
-        Class<?> sbm = XposedHelpers.findClassIfExists(
-                "com.android.server.wm.StatusBarManagerService", sCl);
-        if (sbm == null) {
-            sbm = XposedHelpers.findClassIfExists("com.android.server.statusbar.StatusBarManagerService", sCl);
-        }
-        if (sbm == null) {
-            sNativeErr = sNativeErr + " no-SBM";
+        Class<?> dp = XposedHelpers.findClassIfExists(
+                "com.android.server.wm.DisplayPolicy", sCl);
+        if (dp == null) {
+            sNativeErr = sNativeErr + " no-DP";
             return;
         }
         try {
-            XposedBridge.hookAllMethods(sbm, "onSystemBarAttributesChanged", new XC_MethodHook() {
+            XposedBridge.hookAllMethods(dp, "updateSystemBarAttributes", new XC_MethodHook() {
                 @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
+                protected void afterHookedMethod(MethodHookParam param) {
                     try {
-                        Object[] a = param.args;
-                        if (a == null || a.length < 2) return;
-                        if (!(a[1] instanceof Integer)) return;
-                        sSysAppearance = ((Integer) a[1]).intValue();
-                        sSysAppearanceHits++;
-                        sContentParent = null;   // 让内容重挂一次，把新配色写进镜像层
-                        attachBarContent();
+                        Object policy = param.thisObject;
+                        sDisplayPolicy = policy;
+                        Field f = policy.getClass().getDeclaredField("mLastAppearance");
+                        f.setAccessible(true);
+                        Object v = f.get(policy);
+                        if (v instanceof Integer) {
+                            int ap = ((Integer) v).intValue();
+                            if (ap != sSysAppearance) {
+                                sSysAppearance = ap;
+                                sSysAppearanceHits++;
+                                sContentParent = null;   // 让内容重挂，写入新配色
+                                attachBarContent();
+                            }
+                        }
                     } catch (Throwable ignored) {
                     }
                 }
             });
-            XLog.i("follow: appearance hook ok");
+            XLog.i("follow: appearance hook ok (mLastAppearance)");
         } catch (Throwable t) {
             sNativeErr = sNativeErr + " appH:" + shortOf(t);
         }
     }
 
-    /**
-     * 探针：把导航栏镜像挂到状态栏父层、下移 300px 显示出来。
-     * 只要能看见「第二条小横条」，就说明导航栏镜像链路可用（可用于跟随）；否则要换源。
-     */
-    private static volatile boolean sNavProbeShown;
-
-    private static void navMirrorProbe() {
-        if (sCtx == null) return;
-        int v;
-        try {
-            v = Settings.Global.getInt(sCtx.getContentResolver(), "hidepill_nav_probe", 0);
-        } catch (Throwable t) {
-            return;
-        }
-        if (v == 0) {
-            if (sNavProbeShown) {
-                try {
-                    Object tx = newTransaction();
-                    if (tx != null && sNavMirror != null) {
-                        call(tx, "hide", new Object[]{sNavMirror});
-                        call(tx, "apply");
-                    }
-                } catch (Throwable ignored) {
+    /** 开机救场：导航栏 alpha 拉回 1（真栏位置不动，只写 alpha=1 + 位置归零）。 */
+    private static void healNavBar() {
+        for (int i = 0; i < 4; i++) {
+            MAIN.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    forceNavVisible();
                 }
-                sNavProbeShown = false;
-                sNavBranch = "nav:probe-cleared";
-            }
-            return;
-        }
-        if (sNavProbeShown) return;
-        try {
-            Object navWin = sNavWindow;
-            Object barWin = sStatusWindow;
-            if (navWin == null || barWin == null) {
-                sNavBranch = "nav:probe-no-win";
-                return;
-            }
-            Object navSurface = call(navWin, "getSurfaceControl");
-            if (navSurface == null) {
-                Object tok = field(navWin, "mToken");
-                navSurface = tok == null ? null : call(tok, "getSurfaceControl");
-            }
-            if (navSurface == null) {
-                sNavBranch = "nav:probe-no-surface";
-                return;
-            }
-            Object mirror = createMirror(navSurface);
-            if (mirror == null) {
-                sNavBranch = "nav:probe-no-mirror";
-                return;
-            }
-            Object barToken = field(barWin, "mToken");
-            Object barParent = call(barToken, "getParent");
-            Object parent = barParent == null ? null : call(barParent, "getSurfaceControl");
-            Object tx = newTransaction();
-            if (tx == null) {
-                sNavBranch = "nav:probe-no-tx";
-                return;
-            }
-            if (parent != null) call(tx, "reparent", new Object[]{mirror, parent});
-            call(tx, "show", new Object[]{mirror});
-            call(tx, "setAlpha", new Object[]{mirror, Float.valueOf(1f)});
-            call(tx, "setLayer", new Object[]{mirror, Integer.valueOf(0x7ffffffc)});
-            call(tx, "setPosition", new Object[]{mirror, Float.valueOf(0f), Float.valueOf(300f)});
-            call(tx, "apply");
-            sNavProbeShown = true;
-            sNavBranch = "nav:probe-shown parent=" + (parent != null);
-        } catch (Throwable t) {
-            sNavBranch = "nav:probe-err:" + shortOf(t);
+            }, 3000L + i * 2500L);
         }
     }
 
@@ -1575,7 +1526,6 @@ public final class FollowNative {
                 }
                 // 导航栏镜像跟随已停用：这里只保证真导航栏一直可见（alpha=1）
                 if (!NAV_MIRROR_FOLLOW) forceNavVisible();
-                navMirrorProbe();
                 MAIN.postDelayed(this, 1500L);
             }
         }, 2000L);
@@ -1760,6 +1710,11 @@ public final class FollowNative {
     private static int rectLeft(Object r) {
         Object v = field(r, "left");
         return v instanceof Integer ? ((Integer) v).intValue() : 0;
+    }
+
+    private static int rectBottom(Object r) {
+        Object v = field(r, "bottom");
+        return v instanceof Integer ? ((Integer) v).intValue() : -1;
     }
 
     private static int rectTop(Object r) {
