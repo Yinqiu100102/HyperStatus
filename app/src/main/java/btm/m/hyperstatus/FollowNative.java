@@ -61,6 +61,13 @@ public final class FollowNative {
      * 旧的「镜像挂应用窗口」路径必须关掉，否则同一时刻会有两块栏。
      */
     private static volatile boolean sNativeMode = true;
+    /**
+     * 小横条镜像跟随开关。
+     *
+     * 实测把真导航栏 alpha 藏起来之后收尾不可靠（WM 不会把容器 alpha 写回），
+     * 小横条会永久消失，所以先停用。小横条的跟随后面按状态栏同一套「原生双栏」思路再做。
+     */
+    private static final boolean NAV_MIRROR_FOLLOW = true;
     private static final int COPY_LAYER = 0x7fffffff;
     private static final int OFFSCREEN = -10000;
     /** 同一段动画里不重复挂载。 */
@@ -185,6 +192,7 @@ public final class FollowNative {
         XLog.i("follow hooked capture=" + sCapture + " sigs=" + sSigs);
         startWatchdog();
         startDiagLoop();
+        healNavBar();
     }
 
     /** 状态栏 WindowState：本机 DisplayPolicy.getStatusBar() / mStatusBar[] 全为 null，只能当场抓。 */
@@ -478,10 +486,8 @@ public final class FollowNative {
                 sNavBranch = "nav:no-tx";
                 return;
             }
-            // 真导航栏移出屏幕（同帧），alpha 不动
-            call(tx, "setAlpha", new Object[]{navSurface, Float.valueOf(1f)});
-            call(tx, "setPosition", new Object[]{navSurface,
-                    Float.valueOf(OFFSCREEN), Float.valueOf(OFFSCREEN)});
+            // 真导航栏一律不动（alpha/位置都不碰）：真它一直是可见的，
+            // 我们只是额外叠一条跟随卡片的镜像。
             // 镜像挂到应用窗口，位置取导航栏在屏幕上的位置（相对窗口原点）
             call(tx, "reparent", new Object[]{mirror, parent});
             call(tx, "show", new Object[]{mirror});
@@ -496,7 +502,7 @@ public final class FollowNative {
             sNavAtt++;
             sNavBranch = "nav:attached(" + tag + ") pos=" + offX + "," + offY;
             sLastErr = "-";
-            startNavHiddenLoop(sNavActive);
+            // 真导航栏不隐藏，不需要 16ms 重写循环
             final Object[] mine = sNavActive;
             MAIN.postDelayed(new Runnable() {
                 @Override
@@ -519,9 +525,7 @@ public final class FollowNative {
                     if (sNavActive != mine || n[0]++ > 150) return;
                     Object tx = newTransaction();
                     if (tx != null) {
-                        call(tx, "setAlpha", new Object[]{mine[1], Float.valueOf(1f)});
-                        call(tx, "setPosition", new Object[]{mine[1],
-                                Float.valueOf(OFFSCREEN), Float.valueOf(OFFSCREEN)});
+                        call(tx, "setAlpha", new Object[]{mine[1], Float.valueOf(0f)});
                         call(tx, "apply");
                     }
                 } catch (Throwable ignored) {
@@ -554,20 +558,98 @@ public final class FollowNative {
         }
         try {
             Object tx = newTransaction();
-            if (tx != null && navSurface != null) {
-                call(tx, "show", new Object[]{navSurface});
-                call(tx, "setAlpha", new Object[]{navSurface, Float.valueOf(1f)});
-                call(tx, "setPosition", new Object[]{navSurface,
-                        Float.valueOf(posX), Float.valueOf(posY)});
-                if (lastLayer > 0) {
-                    call(tx, "setLayer", new Object[]{navSurface, Integer.valueOf(lastLayer)});
-                }
+            if (tx != null) {
                 if (mirror != null) call(tx, "hide", new Object[]{mirror});
                 call(tx, "apply");
             }
             sNavBranch = "nav:restore(" + why + ") pos=" + posX + "," + posY;
         } catch (Throwable t) {
             sNavBranch = "nav:restore-err:" + shortOf(t);
+        }
+    }
+
+    /**
+     * 开机救场：把导航栏容器的 alpha 强制拉回 1。
+     *
+     * 之前用 alpha 隐藏真导航栏，收尾没写回来会导致小横条永久消失；
+     * 这里在启动后多次补一次 alpha=1 + 位置归位，保证小横条一定在。
+     */
+    private static void healNavBar() {
+        for (int i = 0; i < 4; i++) {
+            MAIN.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Object navWin = sNavWindow;
+                        if (navWin == null) return;
+                        Object token = field(navWin, "mToken");
+                        Object surface = token == null ? null : call(token, "getSurfaceControl");
+                        if (surface == null) return;
+                        Object lyr = call(token, "getLastLayer");
+                        int layer = lyr instanceof Integer ? ((Integer) lyr).intValue() : 0;
+                        Object tx = newTransaction();
+                        if (tx == null) return;
+                        call(tx, "show", new Object[]{surface});
+                        call(tx, "setAlpha", new Object[]{surface, Float.valueOf(1f)});
+                        call(tx, "setPosition", new Object[]{surface,
+                                Float.valueOf(0f), Float.valueOf(0f)});
+                        if (layer > 0) {
+                            call(tx, "setLayer", new Object[]{surface, Integer.valueOf(layer)});
+                        }
+                        call(tx, "apply");
+                        sNavBranch = "nav:heal alpha=1";
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, 3000L + i * 2500L);
+        }
+    }
+
+    /** 把真导航栏强制置为可见（alpha=1、位置按当前 frame）。 */
+    private static void forceNavVisible() {
+        try {
+            Object navWin = sNavWindow;
+            if (navWin == null) return;
+            Object token = field(navWin, "mToken");
+            Object surface = token == null ? null : call(token, "getSurfaceControl");
+            if (surface == null) return;
+            Object tx = newTransaction();
+            if (tx == null) return;
+            call(tx, "setAlpha", new Object[]{surface, Float.valueOf(1f)});
+            // 容器表面原点是 (0,0)：窗口自己已经定位在底部，写 frame 会二次偏移把横条推到屏幕外
+            call(tx, "setPosition", new Object[]{surface,
+                    Float.valueOf(0f), Float.valueOf(0f)});
+            call(tx, "apply");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 导航栏复核：把 alpha 拉回 1、位置归位。WM 的布局/insets 刷新可能覆盖，所以复核两次。 */
+    private static void confirmNav(final Object navSurface, final int posX, final int posY,
+                                   final int lastLayer) {
+        if (navSurface == null) return;
+        for (int i = 0; i < 2; i++) {
+            final long delay = i == 0 ? 180L : 400L;
+            MAIN.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Object tx = newTransaction();
+                        if (tx != null) {
+                            call(tx, "show", new Object[]{navSurface});
+                            call(tx, "setAlpha", new Object[]{navSurface, Float.valueOf(1f)});
+                            call(tx, "setPosition", new Object[]{navSurface,
+                                    Float.valueOf(0f), Float.valueOf(0f)});
+                            if (lastLayer > 0) {
+                                call(tx, "setLayer", new Object[]{navSurface,
+                                        Integer.valueOf(lastLayer)});
+                            }
+                            call(tx, "apply");
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, delay);
         }
     }
 
@@ -643,6 +725,7 @@ public final class FollowNative {
                         // 只纠 display 0；返回值高位是 statusId 位，原生用它选栏
                         Object a = param.args != null && param.args.length > 1
                                 ? param.args[1] : null;
+                        if (!routeFixOn()) return;
                         if (a instanceof Integer && ((Integer) a).intValue() == 0) {
                             param.setResult(Integer.valueOf(0));
                             sRoute++;
@@ -991,7 +1074,7 @@ public final class FollowNative {
             // 交给原生双栏搬位置/做 alpha，我们只负责把像素喂进第二块栏；
             // 小横条没有对应的原生双栏，仍然用镜像跟随。
             attachBarContent();
-            attachNav(parent, tag);
+            if (NAV_MIRROR_FOLLOW) attachNav(parent, tag);
             return;
         }
         Object[] cur = sActive;
@@ -1243,6 +1326,17 @@ public final class FollowNative {
         }
     }
 
+    /** 外观路由纠偏开关（hidepill_route_fix，默认 1）。关掉用于定位小横条/配色问题。 */
+    private static boolean routeFixOn() {
+        if (sCtx == null) return true;
+        try {
+            return Settings.Global.getInt(sCtx.getContentResolver(),
+                    "hidepill_route_fix", 1) != 0;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
     private static boolean enabled() {
         if (sCtx == null) return false;
         try {
@@ -1287,6 +1381,8 @@ public final class FollowNative {
                 if (sNativeMode && sAppBarWindow != null && sActive == null) {
                     attachBarContent();
                 }
+                // 导航栏镜像跟随已停用：这里只保证真导航栏一直可见（alpha=1）
+                if (!NAV_MIRROR_FOLLOW) forceNavVisible();
                 MAIN.postDelayed(this, 1500L);
             }
         }, 2000L);
