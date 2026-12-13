@@ -556,8 +556,8 @@ public final class FollowNative {
                 sNavBranch = "nav:no-tx";
                 return;
             }
-            // 真导航栏一律不动（alpha/位置都不碰）：真它一直是可见的，
-            // 我们只是额外叠一条跟随卡片的镜像。
+            // 真导航栏用 alpha 隐藏（位置绝不动）：让它"进卡片"，否则它会一直压在卡片上方。
+            call(tx, "setAlpha", new Object[]{navSurface, Float.valueOf(0f)});
             // 镜像挂到应用窗口，位置取导航栏在屏幕上的位置（相对窗口原点）
             call(tx, "reparent", new Object[]{mirror, parent});
             call(tx, "show", new Object[]{mirror});
@@ -633,6 +633,12 @@ public final class FollowNative {
             Object tx = newTransaction();
             if (tx != null) {
                 if (mirror != null) call(tx, "hide", new Object[]{mirror});
+                if (navSurface != null) {
+                    call(tx, "show", new Object[]{navSurface});
+                    call(tx, "setAlpha", new Object[]{navSurface, Float.valueOf(1f)});
+                    call(tx, "setPosition", new Object[]{navSurface,
+                            Float.valueOf(0f), Float.valueOf(0f)});
+                }
                 call(tx, "apply");
             }
             sNavBranch = "nav:restore(" + why + ") pos=" + posX + "," + posY;
@@ -716,6 +722,78 @@ public final class FollowNative {
             XLog.i("follow: appearance hook ok");
         } catch (Throwable t) {
             sNativeErr = sNativeErr + " appH:" + shortOf(t);
+        }
+    }
+
+    /**
+     * 探针：把导航栏镜像挂到状态栏父层、下移 300px 显示出来。
+     * 只要能看见「第二条小横条」，就说明导航栏镜像链路可用（可用于跟随）；否则要换源。
+     */
+    private static volatile boolean sNavProbeShown;
+
+    private static void navMirrorProbe() {
+        if (sCtx == null) return;
+        int v;
+        try {
+            v = Settings.Global.getInt(sCtx.getContentResolver(), "hidepill_nav_probe", 0);
+        } catch (Throwable t) {
+            return;
+        }
+        if (v == 0) {
+            if (sNavProbeShown) {
+                try {
+                    Object tx = newTransaction();
+                    if (tx != null && sNavMirror != null) {
+                        call(tx, "hide", new Object[]{sNavMirror});
+                        call(tx, "apply");
+                    }
+                } catch (Throwable ignored) {
+                }
+                sNavProbeShown = false;
+                sNavBranch = "nav:probe-cleared";
+            }
+            return;
+        }
+        if (sNavProbeShown) return;
+        try {
+            Object navWin = sNavWindow;
+            Object barWin = sStatusWindow;
+            if (navWin == null || barWin == null) {
+                sNavBranch = "nav:probe-no-win";
+                return;
+            }
+            Object navSurface = call(navWin, "getSurfaceControl");
+            if (navSurface == null) {
+                Object tok = field(navWin, "mToken");
+                navSurface = tok == null ? null : call(tok, "getSurfaceControl");
+            }
+            if (navSurface == null) {
+                sNavBranch = "nav:probe-no-surface";
+                return;
+            }
+            Object mirror = createMirror(navSurface);
+            if (mirror == null) {
+                sNavBranch = "nav:probe-no-mirror";
+                return;
+            }
+            Object barToken = field(barWin, "mToken");
+            Object barParent = call(barToken, "getParent");
+            Object parent = barParent == null ? null : call(barParent, "getSurfaceControl");
+            Object tx = newTransaction();
+            if (tx == null) {
+                sNavBranch = "nav:probe-no-tx";
+                return;
+            }
+            if (parent != null) call(tx, "reparent", new Object[]{mirror, parent});
+            call(tx, "show", new Object[]{mirror});
+            call(tx, "setAlpha", new Object[]{mirror, Float.valueOf(1f)});
+            call(tx, "setLayer", new Object[]{mirror, Integer.valueOf(0x7ffffffc)});
+            call(tx, "setPosition", new Object[]{mirror, Float.valueOf(0f), Float.valueOf(300f)});
+            call(tx, "apply");
+            sNavProbeShown = true;
+            sNavBranch = "nav:probe-shown parent=" + (parent != null);
+        } catch (Throwable t) {
+            sNavBranch = "nav:probe-err:" + shortOf(t);
         }
     }
 
@@ -1497,6 +1575,7 @@ public final class FollowNative {
                 }
                 // 导航栏镜像跟随已停用：这里只保证真导航栏一直可见（alpha=1）
                 if (!NAV_MIRROR_FOLLOW) forceNavVisible();
+                navMirrorProbe();
                 MAIN.postDelayed(this, 1500L);
             }
         }, 2000L);
