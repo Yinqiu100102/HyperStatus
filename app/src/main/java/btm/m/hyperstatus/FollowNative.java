@@ -55,6 +55,12 @@ import de.robv.android.xposed.XposedHelpers;
  */
 public final class FollowNative {
 
+    /**
+     * 原生双栏模式：第二块状态栏窗口建起来之后，跟随交给 MIUI 原生
+     * MiuiStatusBarController（reparentStausBarToAppTask + animateStatusBarTo），
+     * 旧的「镜像挂应用窗口」路径必须关掉，否则同一时刻会有两块栏。
+     */
+    private static volatile boolean sNativeMode = true;
     private static final int COPY_LAYER = 0x7fffffff;
     private static final int OFFSCREEN = -10000;
     /** 同一段动画里不重复挂载。 */
@@ -114,6 +120,23 @@ public final class FollowNative {
         return sb.length() == 0 ? "-" : sb.toString();
     }
     private static volatile boolean sDumped;
+    // ---- 原生双栏探针 ----
+    private static volatile int sMultiGate;      // MULTIS_STATUSBAR_ENABLED 被调用次数
+    private static volatile int sStartBar;       // startStatusBarAnimation 调用次数
+    private static volatile int sUpdateState;    // updateBarState 调用次数
+    private static volatile int sSysWinAdded;    // onSystemWindowAdded 调用次数
+    private static volatile String sNativeErr = "-";
+    // ---- 原生控制器探针（MiuiStatusBarController）----
+    private static volatile int sAnimTo;      // animateStatusBarTo
+    private static volatile int sReparent;    // reparentStausBarToAppTask
+    private static volatile int sBarAlpha;    // updateBarAlpha / updateStatusBarAlpha
+    private static volatile int sUpdStatus;   // updateStatusBar
+    private static volatile Object sAppBarWindow;   // type=2041 的第二块栏窗口
+    private static volatile Object sDisplayPolicy;
+    /** 方法名 -> 调用次数（只统计 MiuiStatusBarController / BarFollowAnimationImpl）。 */
+    private static final java.util.Map<String, int[]> sCallCount =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile String sAppBarPrep = "-";
 
     private FollowNative() {
     }
@@ -144,6 +167,11 @@ public final class FollowNative {
         } catch (Throwable t) {
             XLog.e("follow restore", t);
         }
+        try {
+            hookNativeFollow();
+        } catch (Throwable t) {
+            XLog.e("follow native probe", t);
+        }
         sHooked = true;
         XLog.i("follow hooked capture=" + sCapture + " sigs=" + sSigs);
         startWatchdog();
@@ -162,10 +190,22 @@ public final class FollowNative {
                     if (win == null) return;
                     Object attrs = field(win, "mAttrs");
                     int type = attrs == null ? -1 : intOf(field(attrs, "type"));
+                    sDisplayPolicy = param.thisObject;
                     if (type == 2000) {
                         sStatusWindow = win;
                         sCapture = "addWindowLw";
                         XLog.i("follow: status bar window captured");
+                    } else if (type == 2041) {
+                        sAppBarWindow = win;
+                        XLog.i("follow: APP bar window (2041) captured");
+                        // 第二块栏注册进来之后，把它从这里"交给"原生控制器：
+                        // 填控制器缓存 + 放开可见性 + 让 WM 重新走一遍 system bar 属性
+                        MAIN.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                prepareAppBar();
+                            }
+                        }, 300L);
                     } else if (type == 1) {
                         sAppWindow = win;
                     }
@@ -296,6 +336,232 @@ public final class FollowNative {
                 } catch (Throwable ignored) {
                 }
             }
+        }
+    }
+
+    /**
+     * 第二块栏注册进来后必须补的三件事（照参考实现 ServerBarPreparedWindow 的做法）：
+     *
+     * 1. {@code MiuiStatusBarController#updateStatusBar()} —— 把新窗口的 WindowToken 填进原生缓存，
+     *    否则 {@code getAppTaskBar()} 仍然拿到 null；
+     * 2. {@code enableStatusBarVisibility(1)} + {@code WindowState#show(false,true)} ——
+     *    2041 被 keyguard 的常规 show 流程排除，必须手动让它进入可见策略；
+     * 3. {@code DisplayPolicy#updateSystemBarAttributes()} —— 触发一次 system bar 属性刷新。
+     */
+    private static void prepareAppBar() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            Object win = sAppBarWindow;
+            Object controller = statusBarController();
+            sb.append("win=").append(win != null).append(" ctl=").append(controller != null);
+            if (controller != null) {
+                Object r1 = call(controller, "updateStatusBar");
+                sb.append(" upd=").append(r1 == null ? "null" : "ok");
+                call(controller, "enableStatusBarVisibility", Integer.valueOf(1));
+                sb.append(" vis=1");
+            }
+            if (win != null) {
+                Object r2 = call(win, "show", Boolean.FALSE, Boolean.TRUE);
+                sb.append(" show=").append(r2 == null ? "null" : "ok");
+            }
+            Object policy = sDisplayPolicy;
+            if (policy != null) {
+                call(policy, "updateSystemBarAttributes");
+                sb.append(" attrs=ok");
+            }
+            sb.append(" content=").append(attachBarContent());
+        } catch (Throwable t) {
+            sb.append(" err=").append(shortOf(t));
+        }
+        sAppBarPrep = sb.toString();
+        event("P:" + sAppBarPrep);
+        XLog.i("follow appbar prep: " + sAppBarPrep);
+    }
+
+    /**
+     * 给第二块状态栏窗口提供像素：把 Home 状态栏的镜像表面挂进它的窗口表面。
+     *
+     * 这样 WM/原生负责几何与 alpha（真·3.0 通路），我们只负责「这块窗里画什么」——
+     * 画的是 Home 栏的实时内容，所以图标、时间、电量、超级岛都是真的。
+     */
+    private static String attachBarContent() {
+        try {
+            Object appWin = sAppBarWindow;
+            Object homeWin = sStatusWindow;
+            if (appWin == null || homeWin == null) return "no-win";
+            Object appSurface = call(appWin, "getSurfaceControl");
+            Object homeToken = field(homeWin, "mToken");
+            Object homeSurface = homeToken == null ? null : call(homeToken, "getSurfaceControl");
+            if (appSurface == null || homeSurface == null) {
+                return "surf-" + (appSurface != null) + "/" + (homeSurface != null);
+            }
+            Object mirror = ensureMirror(homeSurface);
+            if (mirror == null) return "no-mirror";
+            Object tx = newTransaction();
+            if (tx == null) return "no-tx";
+            call(tx, "reparent", new Object[]{mirror, appSurface});
+            call(tx, "show", new Object[]{mirror});
+            call(tx, "setAlpha", new Object[]{mirror, Float.valueOf(1f)});
+            call(tx, "setLayer", new Object[]{mirror, Integer.valueOf(COPY_LAYER)});
+            call(tx, "setPosition", new Object[]{mirror, Float.valueOf(0f), Float.valueOf(0f)});
+            call(tx, "apply");
+            return "ok";
+        } catch (Throwable t) {
+            return "err:" + shortOf(t);
+        }
+    }
+
+    /** 取 BarFollowAnimationStub 里的 MiuiStatusBarController。 */
+    private static Object statusBarController() {
+        try {
+            Class<?> stub = XposedHelpers.findClassIfExists(
+                    "com.android.server.wm.BarFollowAnimationStub", sCl);
+            Object impl = stub == null ? null : XposedHelpers.callStaticMethod(stub, "getInstance");
+            return impl == null ? null : field(impl, "mStatusBarController");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 原生双栏探针 + 门控。
+     *
+     * 3.0 的跟随本体是 MiuiStatusBarController（reparentStausBarToAppTask / animateStatusBarTo），
+     * 它由 BarFollowAnimationImpl#startStatusBarAnimation(TransitionInfo) 从 WM 过渡里触发，
+     * 且被 BarFollowAnimationUtils.MULTIS_STATUSBAR_ENABLED() 门控。
+     * 本机这四件事是否真的发生还没验证过 —— 先只计数 + 把门控放开，看 diag 里的 fnN。
+     */
+    private static void hookNativeFollow() {
+        Class<?> utils = XposedHelpers.findClassIfExists(
+                "com.android.server.wm.BarFollowAnimationUtils", sCl);
+        if (utils != null) {
+            try {
+                XposedBridge.hookAllMethods(utils, "MULTIS_STATUSBAR_ENABLED",
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                sMultiGate++;
+                                // 门控放开：只有为 true 时 animateStatusBarTo 才会真正插值
+                                if (enabled()) param.setResult(Boolean.TRUE);
+                            }
+                        });
+            } catch (Throwable t) {
+                sNativeErr = "gate:" + shortOf(t);
+            }
+        } else {
+            sNativeErr = "no-Utils";
+        }
+        Class<?> impl = XposedHelpers.findClassIfExists(
+                "com.android.server.wm.BarFollowAnimationImpl", sCl);
+        if (impl == null) {
+            sNativeErr = sNativeErr + " no-Impl";
+            return;
+        }
+        Class<?> ctl = XposedHelpers.findClassIfExists(
+                "com.android.server.wm.MiuiStatusBarController", sCl);
+        if (ctl != null) {
+            probeCount(ctl, "animateStatusBarTo", 4);
+            probeCount(ctl, "reparentStausBarToAppTask", 5);
+            probeCount(ctl, "updateBarAlpha", 6);
+            probeCount(ctl, "updateStatusBarAlpha", 6);
+            probeCount(ctl, "updateAppBarAlpha", 6);
+            probeCount(ctl, "updateStatusBar", 7);
+        } else {
+            sNativeErr = sNativeErr + " no-Ctl";
+        }
+        countAll(impl);
+        countAll(ctl);
+        probeCount(impl, "startStatusBarAnimation", 0);
+        probeCount(impl, "updateBarState", 1);
+        probeCount(impl, "onSystemWindowAdded", 2);
+        probeCount(impl, "systemReady", 3);
+    }
+
+    /** 给一个类的所有方法挂计数（按方法名聚合）。 */
+    private static void countAll(Class<?> cls) {
+        if (cls == null) return;
+        try {
+            Method[] ms = cls.getDeclaredMethods();
+            for (int i = 0; i < ms.length; i++) {
+                final String n = ms[i].getName();
+                if (n.startsWith("lambda$") || n.startsWith("-$$Nest$")) continue;
+                try {
+                    ms[i].setAccessible(true);
+                    XposedBridge.hookMethod(ms[i], new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            int[] c = sCallCount.get(n);
+                            if (c == null) {
+                                c = new int[]{0};
+                                sCallCount.put(n, c);
+                            }
+                            c[0]++;
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            sNativeErr = "count:" + shortOf(t);
+        }
+    }
+
+    /** 把计数按次数排序取前 10，拼成 "名字:次数" 便于一行看完。 */
+    private static String topCalls() {
+        try {
+            java.util.List<java.util.Map.Entry<String, int[]>> list =
+                    new java.util.ArrayList<>(sCallCount.entrySet());
+            java.util.Collections.sort(list, new java.util.Comparator<
+                    java.util.Map.Entry<String, int[]>>() {
+                @Override
+                public int compare(java.util.Map.Entry<String, int[]> a,
+                                   java.util.Map.Entry<String, int[]> b) {
+                    return Integer.compare(b.getValue()[0], a.getValue()[0]);
+                }
+            });
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < list.size() && i < 10; i++) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(list.get(i).getKey()).append(':')
+                        .append(list.get(i).getValue()[0]);
+            }
+            return sb.length() == 0 ? "-" : sb.toString();
+        } catch (Throwable t) {
+            return "err";
+        }
+    }
+
+    private static void probeCount(Class<?> cls, String name, final int kind) {
+        try {
+            XposedBridge.hookAllMethods(cls, name, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (kind == 0) {
+                        sStartBar++;
+                        event("N:startBar" + param.args.length);
+                    } else if (kind == 4) {
+                        sAnimTo++;
+                        event("N:animTo" + param.args.length);
+                    } else if (kind == 5) {
+                        sReparent++;
+                        event("N:reparent");
+                    } else if (kind == 6) {
+                        sBarAlpha++;
+                    } else if (kind == 7) {
+                        sUpdStatus++;
+                    } else if (kind == 1) {
+                        sUpdateState++;
+                    } else if (kind == 2) {
+                        sSysWinAdded++;
+                        Object a0 = param.args != null && param.args.length > 0
+                                ? param.args[0] : null;
+                        event("N:winAdded" + (a0 == null ? "?"
+                                : a0.getClass().getSimpleName()));
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            sNativeErr = name + ":" + shortOf(t);
         }
     }
 
@@ -538,6 +804,7 @@ public final class FollowNative {
      */
     private static void attach(Object parent, Object tx, String tag, int offX, int offY,
                                Object sourceAnimator, Object sourceTransition) {
+        if (sNativeMode) return;   // 交给原生双栏，别插一脚
         Object[] cur = sActive;
         if (cur != null
                 && System.currentTimeMillis() - ((Long) cur[5]).longValue() < REATTACH_GUARD_MS) {
@@ -850,6 +1117,11 @@ public final class FollowNative {
                 + " fnSig=" + sSigs
                 + " fnErr=" + sLastErr
                 + " fnBr=" + sLastBranch
+                + " fnN=" + sStartBar + "/" + sUpdateState + "/" + sSysWinAdded
+                + "/" + sMultiGate + " " + sNativeErr
+                + " fnC=" + sAnimTo + "/" + sReparent + "/" + sBarAlpha + "/" + sUpdStatus
+                + " fnAB=" + (sAppBarWindow != null ? 1 : 0) + " " + sAppBarPrep
+                + " fnM=" + topCalls()
                 + " fnEv=" + eventRing();
     }
 

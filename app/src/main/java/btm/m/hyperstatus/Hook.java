@@ -54,6 +54,11 @@ public class Hook implements IXposedHookLoadPackage {
         XLog.i("loaded in " + lpparam.packageName + " sdk=" + Build.VERSION.SDK_INT
                 + " process=" + lpparam.processName);
 
+        try {
+            FollowAppBar.install(lpparam.classLoader);
+        } catch (Throwable t) {
+            XLog.e("install app bar", t);
+        }
         hookOnDraw(lpparam, CLS_HANDLE);
         hookOnDraw(lpparam, CLS_QS_HANDLE);
         hookTaskStackListener(lpparam);
