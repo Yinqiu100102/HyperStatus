@@ -1,7 +1,7 @@
 # HyperStatus 项目文档
 
 > 随进度实时更新。**每次改动完成后必须同步改写本文件的「当前进度」「进度记录」两节。**
-> 最后更新：2026-12-12
+> 最后更新：2026-12-13
 
 ---
 
@@ -407,6 +407,7 @@ hook DisplayPolicy.removeWindowLw → 同一对象时清空
 | 2026-12-13 | 0.1.1-rc01 | 3.0 逆向资料归档：把 `system_ext.img` push 到手机 `mount -t erofs -o loop,ro` 后 `adb pull`，拿到 3.0 的 `miui-services.jar` / `MiuiSystemUI.apk`，定位到 `MiuiNavigationBarController` 全貌（详见 `work/ref3/`）|
 | 2026-12-13 | 0.1.1-rc01 | 多次实验后**全部回退**：小横条常驻/拖拽门/配色反相/删除旧 PillController/隐藏开关挪进跟随子页 —— 应用户要求 `main` 回到 `95873bc`（= 用户的 `base(1).apk`）|
 | 2026-12-13 | 0.1.1-rc01 | 发布准备：`CHANGELOG.md` 撰写更新说明；跟随开关标题标注「（实验）」；推送 `main`（47 提交）并创建 **预发布** `v0.1.1-rc01` + 上传 APK |
+| 2026-12-13 | 0.1.1-rc01 | 仓库门面更新：`README.md` 重写（功能表加入状态栏跟随/小横条跟随、原理简版、双作用域安装、diag 调试、JDK 21 + SDK 37 构建、已知限制）；GitHub description 换成带三项能力的版本，homepage 指向酷安，topics 补 `lsposed/xposed/hyperos/miui/statusbar/systemui/android/module` |
 
 ---
 
