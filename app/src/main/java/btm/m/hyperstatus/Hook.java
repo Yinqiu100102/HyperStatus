@@ -43,7 +43,7 @@ public class Hook implements IXposedHookLoadPackage {
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (lpparam == null) return;
 
-        // 系统服务：状态栏跟随（移植 HBF 4.4.2 的 reparent 方案）
+        // 系统服务：状态栏跟随（OS4 上没有第二块状态栏窗口，走镜像复制条跟随，见 FollowNative）
         if (PKG_ANDROID.equals(lpparam.packageName)) {
             hookSystemServer(lpparam);
             return;
@@ -69,7 +69,8 @@ public class Hook implements IXposedHookLoadPackage {
      * 所以等 Application.onCreate —— 那时启动序列已经走完，拿到的也是真正的系统 Context。
      */
     private void hookSystemServer(final XC_LoadPackage.LoadPackageParam lpparam) {
-        // 状态栏跟随：直接复刻澎湃 3.0 的服务端实现（reparentStausBarToAppTask）。
+        // 状态栏跟随：OS4 的 SystemUI 不再创建第二块状态栏窗口，原生 BarFollowAnimation
+        // 整段是死代码；这里改用 SurfaceControl 镜像复制条跟随（详见 FollowNative 注释）。
         // 启动必须放到 Application.onCreate —— 那时 system_server 的启动序列已走完，
         // 拿到的才是真正的系统 Context；更早的动作（尤其 ActivityThread.systemMain()）
         // 会让 provider 安装失败、system_server 无限崩溃重启。

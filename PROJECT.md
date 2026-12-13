@@ -36,35 +36,87 @@
 |---|---|---|
 | 状态栏图标隐藏 | ✅ 可用 | SystemUI 侧 hook 生效，含控制中心联动 |
 | 桌面隐藏小横条 | ✅ 可用 | 进入应用自动恢复，渐变时长可调 |
-| 状态栏跟随应用动画 | 🚧 **不可用** | 已接 3.0 原生调用，但受限于「单状态栏」架构 |
+| 状态栏跟随应用动画 | 🚧 打开方向已通，关闭方向待校准 | 走「镜像复制条」方案，见下 |
 
-### 状态栏跟随的阻塞点（关键结论）
+### 状态栏跟随：最终方案（镜像复制条）
 
-- 反编译 `miui-services.jar` 得到 3.0 的实现本体：
-  `BarFollowAnimationImpl` → `MiuiStatusBarController`
-  - `reparentStausBarToAppTask(Task)`：把状态栏挂到 `Task.getStatusBarParent()`，由 WM 窗口动画带着走
-  - `animateStatusBarTo(homeAlpha, appAlpha, …)`：在**两块**状态栏之间做 alpha/位移插值
-  - `startStatusBarAnimation(info, callback)`：总入口
-- 本机（MIX 2S / OS4.0.9.0）实测门控：
+3.0 原生那套在本机走不通，原因已实测确认：
 
-  ```
-  BarFollowAnimationUtils.MULTIS_STATUSBAR_ENABLED() = false
-  disableMultiBars = true    isBeyondNormalLevel = true    computilityLevel = 6
-  ```
+- 3.0 依赖**两块**状态栏窗口（`mStatusBar[0]` 桌面 / `mStatusBar[1]` 应用任务）。
+  本机 `BarFollowAnimationUtils.MULTIS_STATUSBAR_ENABLED() = false`
+  （`disableMultiBars=true`、`isBeyondNormalLevel=true`、`computilityLevel=6`），
+  且 OS4 的 SystemUI 只创建一块状态栏窗口 → `mStatusBar[1]` 永远 null，
+  `startStatusBarAnimation` 的 `isTaskBarReady()` 与 `animateStatusBarTo` 的门控直接 return。
+  **要 1:1 复刻必须补出 SystemUI 侧第二块栏窗口**（工作量大，暂缓）。
+- 反编译 onyx 3.0 SystemUI 的路子也确认过：ROM 里 `system.img` / `system_ext.img` 是 **EROFS**，
+  Windows 下 7-Zip 25.01 不支持（`-text4` 也不认），要读得自带 EROFS 解析器；已写出
+  `work/ext4tool.py`（ext4）但 EROFS 解析未写。结论不影响主线：HBF 的调研文档已给出同一结论。
 
-  `animateStatusBarTo` 的第一条指令就是 `if (!MULTIS_STATUSBAR_ENABLED()) return;`，
-  所以单状态栏机型上插值永远不执行。
-- 4.0 的 `DisplayPolicy.mStatusBar[0..2]` 恒为 null、`WMS.mWindowMap` 扫不到 `type==2000`；
-  状态栏窗口唯一可靠的获取方式是 hook `DisplayPolicy.addWindowLw` 当场抓引用。
-- 结论：**要 1:1 复刻 3.0，必须把缺失的第二块状态栏窗口（`StatusBar1`，type 2041）补出来**，
-  这不是服务端 hook 能单独完成的，需要 SystemUI 侧配合。
+所以采用 **SurfaceControl 镜像跟随**（HBF 4.x 验证过的方案，本机已实测可用）：
 
-### 下一步（进行中）
+```
+mirror = SurfaceControl.mirrorSurface(状态栏表面)   // 复制一份状态栏内容
+tx.reparent(mirror, 应用窗口的 SurfaceControl)       // 成为应用窗口的子层
+tx.show / setAlpha(1) / setLayer(0x7fffffff) / setPosition(...)
+tx.setPosition(状态栏表面, -10000, -10000)           // 真栏同帧移出屏幕
+```
 
-- [ ] 下载并解包 `onyx`（Redmi Turbo 4 Pro）HyperOS 3.0.302.0 ROM（7.3 GB，进行中）
-- [ ] 从 `SystemUI.apk` 扒出 `StatusBar1` 窗口的创建方式（LayoutParams / title / content 绑定）
-- [ ] 扒出 `IBarFollowExecuteCallBack` 的注册与生命周期衔接
-- [ ] 在 4.0 上补出该窗口，让原生 `startStatusBarAnimation` 走通
+要点（都是踩出来的）：
+
+- **真栏只挪位置、绝不改 alpha**：真栏 alpha 由 WM/SystemUI 每帧写，我们去写必然打架 → 顶部闪。
+- 真栏移出屏幕后 WM 每帧还会写回位置，所以隐藏期间要**每 16ms 用自建事务重写一遍**。
+- 复制体是应用窗口的子表面，WM 每帧写动画矩阵时它自然跟着走，不用自己算插值。
+- 收尾：`SurfaceAnimator` 动画结束回调（`onAnimationFinished` / `cancel` / `cancelAnimation`）、
+  `Transition.finishTransition`、`legacyRestoreNavigationBarFromApp`，再加 600ms 定时器与
+  2.5s 看门狗兜底，保证真栏绝不会留在屏幕外。
+
+### 本机过渡入口实测（关键，别再踩）
+
+| 入口 | 本机实况 |
+|---|---|
+| `Transition#handleLegacyRecentsStartBehavior` | 只在开机调 1 次，应用开合**不走这条** |
+| `Transition#play` / `TransitionController#startTransition` | **从不调用** |
+| `Transition#onTransactionReady(int, Transaction)` | ✅ 每次都调，但**不传 TransitionInfo** |
+
+`Transition` 自己的字段才是数据源（已 dump 确认，见 `work/follow_dump.txt`）：
+
+- `mChanges` → `android.util.ArrayMap`，值是 `com.android.server.wm.Transition$ChangeInfo`
+  - `mReadyMode` = 过渡模式（1/3 打开方向，2/4 关闭方向，实测常出现 0）
+  - `mContainer` = 变化的窗口容器（Task / DisplayArea）
+  - `mWindowingMode` = 1 全屏 / 2 PINNED / 3 分屏 / 4 FREEFORM
+  - 另有 `mFlags`、`mMiuiFlags`、`mAbsoluteBounds`、`mDisplayId`
+- `mOnTopDisplayAtReady` / `mOnTopDisplayStart` → `DisplayContent`
+- `mRecentsDisplayId` → `int`（>=0 表示最近任务）
+- `mController.mNavigationBarAttachedToApp` → 方向判定（和 3.0/HBF 一致：true = 关闭方向）
+
+兜底入口：`SurfaceAnimator#startAnimation`，`mAnimatable` 在本机是 **WindowState**（窗口级动画，
+不是 Task 级）。只认 `mAttrs.type == 1`（应用主窗口），状态栏 2000 / 输入法 2011 / 导航栏 2019
+一律跳过。
+
+### 已验证 / 未验证
+
+已验证（真机）：
+
+- ✅ 状态栏窗口捕获：`DisplayPolicy.addWindowLw` 抓 `type==2000`，`getStatusBar()`/`mStatusBar[]` 全 null
+- ✅ `mirrorSurface` 能复制并渲染（探针：挂到状态栏父层、下移 400px，截图里能看到第二块状态栏）
+- ✅ 复制体挂到**应用主窗口表面**能正常显示
+- ✅ 真栏移出屏幕后顶部干净、收尾后真栏回到原位（`fnBr=restore(animEnd) pos=0,0`）
+- ✅ 打开应用：`fnEv=A:open|R:animEnd`（挂上 → 动画结束还原）
+
+未解决：
+
+- 🚧 **关闭方向（回桌面）**：本机 HOME 那次过渡里没有 mode=2/4 且带表面的 change，
+  `mNavigationBarAttachedToApp` 也是 false，于是回落到「前台那个全屏 change」＝桌面，
+  状态栏跟的是桌面而不是正在缩小的应用卡片。需要真机看一次实际观感再定判据
+  （可能要用 `mAbsoluteBounds` 几何判据，像 HBF 4.6.x 那样）。
+
+### 调试手段（本机专用）
+
+- `settings get global hidepill_follow_diag` 一行看完：挂钩/开关/抓栏/挂载次数/还原次数/失败/事件环
+- 事件环字段：`A:tag` 挂上、`R:why` 还原、`S:方向 open/close n/m nav0|1`、`C:change 类型 mode 容器 表面`
+- `BLAST` 级 dump：`/data/system/follow_dump.txt`（Transition 字段）、
+  `/data/system/follow_change.txt`（ChangeInfo 字段）
+- 慢放动画：`settings put global {window,transition,animator_duration}_scale 10`，验完记得改回 1
 
 ---
 
