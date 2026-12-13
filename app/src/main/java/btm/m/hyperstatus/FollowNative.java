@@ -141,6 +141,12 @@ public final class FollowNative {
     private static volatile int sUpdStatus;   // updateStatusBar
     private static volatile Object sAppBarWindow;   // type=2041 的第二块栏窗口
     private static volatile Object sDisplayPolicy;
+    /** 本次过渡的目标 Task（ChangeInfo.mContainer），其 mNavBarParent 就是 3.0 用的导航栏容器。 */
+    private static volatile Object sTargetTask;
+    private static volatile String sNavParentInfo = "-";
+    /** 自建的「每任务导航栏容器」（3.0 CreateBarRunnable 的等价物）。 */
+    private static volatile Object sNavTaskContainer;
+    private static volatile Object sNavTaskContainerParent;
     /** 方法名 -> 调用次数（只统计 MiuiStatusBarController / BarFollowAnimationImpl）。 */
     private static final java.util.Map<String, int[]> sCallCount =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -544,10 +550,42 @@ public final class FollowNative {
                 sNavBranch = "nav:no-mirror";
                 return;
             }
-            // 父层：应用主窗口表面（和状态栏内容同一路径，已验证能渲染）
+            // 父层：3.0 用的是目标任务的 mNavBarParent（每任务导航栏容器），
+            // WM 动画任务时这个容器会跟着走；拿不到再退回应用主窗口表面。
+            Object navParentSurface = null;
+            Object task = sTargetTask;
+            if (task != null) {
+                Object np = field(task, "mNavBarParent");
+                if (np == null) np = call(task, "getNavBarParent");
+                if (np != null) navParentSurface = np;
+            }
             Object appWinSurface = sAppWindow == null ? null
                     : call(sAppWindow, "getSurfaceControl");
-            Object attachParent = appWinSurface != null ? appWinSurface : parent;
+            Object attachParent;
+            String how;
+            if (navParentSurface != null) {
+                attachParent = navParentSurface;
+                how = "taskNP";
+            } else {
+                // 3.0 是在 WM 里给每个任务造一个导航栏容器；OS4 不造了，我们自己造一个
+                Object taskSurface = task == null ? null : call(task, "getSurfaceControl");
+                Object container = makeNavContainer(taskSurface);
+                if (container != null) {
+                    attachParent = container;
+                    how = "ownContainer";
+                } else if (taskSurface != null) {
+                    attachParent = taskSurface;
+                    how = "taskSurface";
+                } else if (appWinSurface != null) {
+                    attachParent = appWinSurface;
+                    how = "appWin";
+                } else {
+                    attachParent = parent;
+                    how = "fallback";
+                }
+            }
+            sNavParentInfo = how + " np=" + (navParentSurface != null)
+                    + " task=" + (task != null);
             Object frame = call(navWin, "getFrame");
             int navX = rectLeft(frame);
             int navY = rectTop(frame);
@@ -608,6 +646,69 @@ public final class FollowNative {
             }, SAFETY_MS);
         } catch (Throwable t) {
             sNavBranch = "nav:err:" + shortOf(t);
+        }
+    }
+
+    /**
+     * 造一个挂在任务表面下的导航栏容器（等价 3.0 的 BarFollowAnimationImpl$CreateBarRunnable）。
+     * 同一个任务表面复用同一个容器。
+     */
+    private static Object makeNavContainer(Object taskSurface) {
+        if (taskSurface == null) return null;
+        Object cached = sNavTaskContainer;
+        if (cached != null && sNavTaskContainerParent == taskSurface) return cached;
+        if (cached != null) {
+            try {
+                Object tx = newTransaction();
+                if (tx != null) {
+                    call(tx, "remove", new Object[]{cached});
+                    call(tx, "apply");
+                }
+                call(cached, "release");
+            } catch (Throwable ignored) {
+            }
+            sNavTaskContainer = null;
+            sNavTaskContainerParent = null;
+        }
+        try {
+            Class<?> ssCls = Class.forName("android.view.SurfaceSession", false, sCl);
+            Class<?> bCls = Class.forName("android.view.SurfaceControl$Builder", false, sCl);
+            Object session = ssCls.getConstructor().newInstance();
+            Object builder = bCls.getConstructor(ssCls).newInstance(session);
+            invokeWith(builder, "setParent", new Class<?>[]{Class.forName(
+                    "android.view.SurfaceControl", false, sCl)}, taskSurface);
+            invokeWith(builder, "setName", new Class<?>[]{String.class},
+                    "NavBar Container of Task");
+            try {
+                invokeWith(builder, "setCallsite", new Class<?>[]{String.class}, "HidePill");
+            } catch (Throwable ignored) {
+            }
+            Object container = invokeWith(builder, "build", new Class<?>[0]);
+            if (container == null) return null;
+            Object tx = newTransaction();
+            if (tx != null) {
+                call(tx, "setLayer", new Object[]{container, Integer.valueOf(0x7ffffff4)});
+                call(tx, "show", new Object[]{container});
+                call(tx, "apply");
+            }
+            sNavTaskContainer = container;
+            sNavTaskContainerParent = taskSurface;
+            event("N:container");
+            return container;
+        } catch (Throwable t) {
+            sNavParentInfo = sNavParentInfo + " cErr:" + shortOf(t);
+            return null;
+        }
+    }
+
+    private static Object invokeWith(Object target, String name, Class<?>[] sig, Object... args) {
+        try {
+            Method m = target.getClass().getMethod(name, sig);
+            m.setAccessible(true);
+            return m.invoke(target, args);
+        } catch (Throwable t) {
+            sLastErr = name + ":" + shortOf(t);
+            return null;
         }
     }
 
@@ -1095,6 +1196,7 @@ public final class FollowNative {
                 }
                 continue;
             }
+            sTargetTask = container;
             Object sc = call(container, "getSurfaceControl");
             if (sc == null) sc = call(c, "getLeash");
             if (first) {
@@ -1562,6 +1664,7 @@ public final class FollowNative {
                 + " fnM=" + topCalls() + " fnRt=" + sRoute
                 + " fnNav=" + sNavAtt + "/" + (sNavWindow != null ? 1 : 0) + " " + sNavBranch
                 + " fnAp=" + sAppearancePair + "/h" + sSysAppearanceHits
+                + " fnNP=" + sNavParentInfo
                 + " fnEv=" + eventRing();
     }
 
