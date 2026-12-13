@@ -93,6 +93,46 @@ tx.setPosition(状态栏表面, -10000, -10000)           // 真栏同帧移出�
 不是 Task 级）。只认 `mAttrs.type == 1`（应用主窗口），状态栏 2000 / 输入法 2011 / 导航栏 2019
 一律跳过。
 
+### 小横条（手势 pill）跟随：3.0 真机实现（已从 3.0 镜像扒出）
+
+3.0 的 `miui-services.jar` 里有 `com.android.server.wm.MiuiNavigationBarController`
+（smali 208KB，方法：`init` / `initNavigationBarState` / `calculateAppSurface` /
+`animateNavBarTo` / `animateNavBarSetTo` / `updateNavBarAlpha` / `hideCurNavBar` /
+`showAllNavBar` / `resetNavBarState` / `getRealBar` / `getFakeBar` / `getAppTaskId`）。
+
+核心（`calculateAppSurface`）：
+
+```java
+Task t = (focusWindow != null && focusWindow.getWindowingMode() == FULLSCREEN)
+        ? focusWindow.getActivityRecord().getTask()
+        : BarFollowAnimationUtils.getTopFullScreenTask(mDisplayContent);
+SurfaceControl appSurface = t.mNavBarParent;   // ← 每任务的导航栏容器
+```
+
+然后：
+- `mHomeSurface`（真实导航栏表面）与 `mAppSurface`（上面那个任务容器）两块表面，
+- 用 `mNavBarT`（SurfaceControl.Transaction）+ `animateNavBarTo(homeAlpha, appAlpha, …)`
+  / `updateNavBarAlpha()` 做 **alpha 交叉淡入淡出**（folme EaseStyle），
+- 也就是说：**小横条和状态栏是同一套设计——两块栏 + alpha 交叉**，不是"把真栏搬过去"。
+- 全文没有 `reparent` / `setRelativeLayer` 调用，搬运完全靠 WM 自己动画任务容器。
+
+本机（OS4）对比（`work/svc_dev.jar` vs `work/ref3/miui-services.jar`）：
+
+| 符号 | 3.0 | OS4 |
+|---|---|---|
+| `MiuiNavigationBarController` | 16 处 | **不存在** |
+| `Task.mNavBarParent` / `getNavBarParent` | 有 | **还在**（说明任务级导航栏容器没被删） |
+| `NavBarFadeAnimationController` | — | 有 |
+
+结论：OS4 只是把控制器删了，容器还在。要 1:1 复刻小横条跟随，需要在模块里重建这条链路：
+给应用任务造一块导航栏窗口（和 `StatusBar1` 同思路）→ 放进 `Task.mNavBarParent` →
+home/app 两块 bar 表面做 alpha 交叉。这与状态栏已经跑通的那条路径完全对称。
+
+EROFS 提取方法（关键经验）：Windows 上不用自己写解压器，
+把 `system_ext.img` push 到手机 `/data/local/tmp`，`mount -t erofs -o loop,ro` 后直接 `adb pull`。
+3.0 产物已拉到 `work/ref3/`（`miui-services.jar` / `MiuiSystemUI.apk`），
+jar 已用 apktool 反编译到 `work/ref3/svc3/`。
+
 ### 已验证 / 未验证
 
 已验证（真机）：
