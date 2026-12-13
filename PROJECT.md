@@ -36,11 +36,31 @@
 |---|---|---|
 | 状态栏图标隐藏 | ✅ 可用 | SystemUI 侧 hook 生效，含控制中心联动 |
 | 桌面隐藏小横条 | ✅ 可用 | 进入应用自动恢复，渐变时长可调 |
-| 状态栏跟随应用动画 | 🚧 打开方向已通，关闭方向待校准 | 走「镜像复制条」方案，见下 |
+| 状态栏跟随应用动画（实验） | ✅ 可用（实验） | 已用「第二块状态栏窗口 + 原生双栏」实现，开合两个方向都跟手 |
+| 小横条跟随 | ✅ 可用 | 照 3.0 自建「每任务导航栏容器」，镜像跟着卡片走 |
 
-### 状态栏跟随：最终方案（镜像复制条）
+> **2026-12-13 晚回退说明**：应用户要求，`main` 已回退到 `95873bc`
+> （即用户手上的 `E:\下载\base(1).apk` 对应版本）。之后做的「把隐藏小横条挪进跟随子开关、
+> 应用内小横条常驻、拖拽门、配色反相、删除旧 PillController」等改动**全部撤销**，
+> 代码库当前 = 该提交，工作区干净。
 
-3.0 原生那套在本机走不通，原因已实测确认：
+### 状态栏跟随：最终方案（第二块状态栏窗口 + 原生双栏）
+
+**结论已落地**：绕过「镜像复制条」的过渡方案，直接在 SystemUI 里重造 3.0 的第二块状态栏窗口：
+
+1. `FollowAppBar` 从 `StatusBarWindowControllerImpl.getBarLayoutParamsForRotation()` 取成品 LP，
+   改 `type=2041`、`title="StatusBar1"`，四个旋转各一份独立拷贝（避开 `paramsForRotation` 自引用），
+   用 2041 的 WindowContext `addView`；先 `alpha=0` 上线，2s 后 promote 到 1。
+2. `FollowNative#hookNativeFollow` 把 `BarFollowAnimationUtils.MULTIS_STATUSBAR_ENABLED()` 放开为 true。
+3. `WM DisplayPolicy.addWindowLw` 抓到 type=2041 后做「可见性三连」：
+   `MiuiStatusBarController.updateStatusBar()` → `enableStatusBarVisibility(1)` →
+   `WindowState.show(false,true)` → `DisplayPolicy.updateSystemBarAttributes()`。
+4. 第二块栏的像素由 Home 栏「窗口表面」镜像提供（`mirrorSurface` 挂进 2041 窗口表面）。
+
+实测：`fnAB=1`、`isAppTaskBarReady` / `appBarParentIsValid` 全部通过、`animateStatusBarTo` 每帧驱动
+`updateHomeBarAlpha`，开合应用状态栏跟随卡片。
+
+**历史背景（曾经的错误路线，留作记录）**：
 
 - 3.0 依赖**两块**状态栏窗口（`mStatusBar[0]` 桌面 / `mStatusBar[1]` 应用任务）。
   本机 `BarFollowAnimationUtils.MULTIS_STATUSBAR_ENABLED() = false`
@@ -382,6 +402,11 @@ hook DisplayPolicy.removeWindowLw → 同一对象时清空
 | 2026-12-12 | 0.1.1-rc01 | 依赖 MiuiX 0.9.5-rc05 → **0.9.5-rc06**：拿到 Popup Safe-Area & Anchor Reveal（#500），气泡从锚点展开，替换旧的弹性展开 |
 | 2026-12-12 | 0.1.1-rc01 | 界面动画升级：分页弹簧从手写 `spring(322.2f, …)` 改为调用 MiuiX `folmeSpring(damping 0.8 / response 0.3)`；确认其余动画均来自 MiuiX 组件本身 |
 | 2026-12-12 | （未发版） | 定位跟随阻塞点：`MULTIS_STATUSBAR_ENABLED=false`，确认需补第二块状态栏窗口；开始下载 onyx 3.0.302.0 ROM 用于对照 |
+| 2026-12-13 | 0.1.1-rc01 | **第二块状态栏窗口落地**：`FollowAppBar` 造 `StatusBar1`(type 2041) + 放开 `MULTIS_STATUSBAR_ENABLED` + 可见性三连；实测原生双栏跑通（`animateStatusBarTo` 逐帧生效）|
+| 2026-12-13 | 0.1.1-rc01 | **小横条跟随落地**：照 3.0 `CreateBarRunnable` 自建 `NavigationBar Container of Task`（layer `0x7ffffff5`），导航栏镜像挂进去跟卡片走；SF 层树已验证 `NavigationBar0(MirrorRoot) → NavBar Container of Task → Task` |
+| 2026-12-13 | 0.1.1-rc01 | 3.0 逆向资料归档：把 `system_ext.img` push 到手机 `mount -t erofs -o loop,ro` 后 `adb pull`，拿到 3.0 的 `miui-services.jar` / `MiuiSystemUI.apk`，定位到 `MiuiNavigationBarController` 全貌（详见 `work/ref3/`）|
+| 2026-12-13 | 0.1.1-rc01 | 多次实验后**全部回退**：小横条常驻/拖拽门/配色反相/删除旧 PillController/隐藏开关挪进跟随子页 —— 应用户要求 `main` 回到 `95873bc`（= 用户的 `base(1).apk`）|
+| 2026-12-13 | 0.1.1-rc01 | 发布准备：`CHANGELOG.md` 撰写更新说明；跟随开关标题标注「（实验）」；推送 `main`（47 提交）并创建 **预发布** `v0.1.1-rc01` + 上传 APK |
 
 ---
 
