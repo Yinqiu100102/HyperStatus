@@ -141,7 +141,7 @@ class StatusBarActivity : ComponentActivity() {
                             follow = v
                             err = wrInt(Config.KEY_FOLLOW, if (v) 1 else 0)
                         },
-                        title = "状态栏跟随应用动画",
+                        title = "状态栏跟随应用动画（实验）",
                         enabled = hookActive != false && moduleEnabled,
                         summary = when {
                             !moduleEnabled -> "模块总开关已关闭，设置暂不生效"
