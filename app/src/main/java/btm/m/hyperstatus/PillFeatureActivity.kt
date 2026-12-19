@@ -16,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import btm.m.hyperstatus.ui.util.PageScaffold
+import btm.m.hyperstatus.ui.util.ApplySystemBars
+import btm.m.hyperstatus.ui.util.isInDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
@@ -50,6 +52,7 @@ class PillFeatureActivity : ComponentActivity() {
         setContent {
             val controller = remember { ThemeController(UiPrefs.modeOf(ui.themeMode)) }
             MiuixTheme(controller = controller) {
+                ApplySystemBars(isInDarkTheme())
                 PillFeatureScreen()
             }
         }
@@ -73,6 +76,7 @@ class PillFeatureActivity : ComponentActivity() {
     @Composable
     private fun PillFeatureScreen() {
         var enabled by remember { mutableStateOf(rdInt(Config.KEY_PILL_ENABLED, 0) != 0) }
+        var navFollow by remember { mutableStateOf(rdInt(Config.KEY_NAV_FOLLOW, 0) != 0) }
         var fade by remember {
             mutableIntStateOf(
                 rdInt(Config.KEY_FADE, Config.DEFAULT_FADE).coerceIn(0, Config.MAX_FADE),
@@ -86,6 +90,7 @@ class PillFeatureActivity : ComponentActivity() {
 
         LaunchedEffect(resumeTick.intValue) {
             moduleEnabled = rdInt(Config.KEY_ENABLED, 1) != 0
+            navFollow = rdInt(Config.KEY_NAV_FOLLOW, 0) != 0
             hookActive = withContext(Dispatchers.IO) {
                 HookStatus.probe(this@PillFeatureActivity, 1200L) == HookStatus.ACTIVE
             }
@@ -158,6 +163,31 @@ class PillFeatureActivity : ComponentActivity() {
                 }
             }
 
+            item { SmallTitle(text = "小横条跟随") }
+            item {
+                Card(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 12.dp)
+                ) {
+                    SwitchPreference(
+                        checked = navFollow,
+                        onCheckedChange = { v ->
+                            navFollow = v
+                            err = wrInt(Config.KEY_NAV_FOLLOW, if (v) 1 else 0)
+                        },
+                        title = "小横条跟随应用动画（实验）",
+                        enabled = hookActive != false && moduleEnabled,
+                        summary = when {
+                            !moduleEnabled -> "模块总开关已关闭，设置暂不生效"
+                            hookActive == false -> "模块未激活，开关不可用"
+                            navFollow -> "已启用，开关应用时小横条跟随卡片动画"
+                            else -> "已关闭，小横条固定在屏幕底部"
+                        },
+                    )
+                }
+            }
+
             item { SmallTitle(text = "其他") }
             item {
                 Card(
@@ -167,12 +197,14 @@ class PillFeatureActivity : ComponentActivity() {
                 ) {
                     BasicComponent(
                         title = "恢复默认",
-                        summary = "关闭小横条隐藏，并把渐变时长恢复为默认",
+                        summary = "关闭小横条隐藏与小横条跟随，并把渐变时长恢复为默认",
                         onClick = {
                             enabled = false
+                            navFollow = false
                             fade = Config.DEFAULT_FADE
                             var e = wrInt(Config.KEY_PILL_ENABLED, 0)
                             if (e == null) e = wrInt(Config.KEY_FADE, Config.DEFAULT_FADE)
+                            if (e == null) e = wrInt(Config.KEY_NAV_FOLLOW, 0)
                             err = e ?: "已恢复默认"
                         },
                     )

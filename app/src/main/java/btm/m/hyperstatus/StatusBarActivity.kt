@@ -16,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import btm.m.hyperstatus.ui.util.PageScaffold
+import btm.m.hyperstatus.ui.util.ApplySystemBars
+import btm.m.hyperstatus.ui.util.isInDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -46,6 +48,7 @@ class StatusBarActivity : ComponentActivity() {
         setContent {
             val controller = remember { ThemeController(UiPrefs.modeOf(ui.themeMode)) }
             MiuixTheme(controller = controller) {
+                ApplySystemBars(isInDarkTheme())
                 StatusBarScreen()
             }
         }

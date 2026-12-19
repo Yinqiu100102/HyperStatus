@@ -22,19 +22,22 @@ public final class Config {
     /** 恢复默认信号：值变化时 SystemUI 侧撤掉本模块写入的全部屏蔽项 */
     public static final String KEY_SB_RESET = "hidepill_sb_reset";
 
-    /** SystemUI 侧写入的自检信息（状态栏功能诊断用） */
-    public static final String KEY_SB_DIAG = "hidepill_sb_diag";
 
     /**
      * 状态栏跟随应用动画开关，1 = 启用。
      *
-     * 旧的跟随实现（含各种 AF/HBF 调试项）已全部移除，这里是全新的单一开关，
-     * 具体实现另行接入，先只提供开关本身。
+     * 只管状态栏；小横条跟随用 KEY_NAV_FOLLOW，两个开关互相独立。
      */
     public static final String KEY_FOLLOW = "hidepill_follow_enabled";
 
-    /** 跟随功能自检信息 */
-    public static final String KEY_FOLLOW_DIAG = "hidepill_follow_diag";
+    /**
+     * 小横条跟随应用动画开关，1 = 启用。
+     *
+     * 与 KEY_FOLLOW 分开：小横条跟随只在「小横条功能」页里控制，
+     * 不跟随状态栏跟随开关联动（合在一个开关里曾导致关一个连带另一个）。
+     */
+    public static final String KEY_NAV_FOLLOW = "hidepill_nav_follow_enabled";
+
 
     public static final String DEFAULT_PKGS = "com.miui.home";
 

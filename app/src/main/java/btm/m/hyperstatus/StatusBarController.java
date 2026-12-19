@@ -81,8 +81,6 @@ public final class StatusBarController {
     private static final Set<String> PANEL_HOOKED = new LinkedHashSet<>();
     /** 已尝试过展开 hook 的类，避免重复扫描方法表 */
     private static final Set<String> EXP_TRIED = new LinkedHashSet<>();
-    private static int sExpCalls;
-    private static float sExpFraction = -1f;
     /**
      * ClassLoader 扫描挂在每次类加载的热路径上，不能一直开着：
      * 小米屏蔽表一找到就关，找不到也给个时间上限。
@@ -97,7 +95,6 @@ public final class StatusBarController {
     private static Method sSetVisibility;
     private static int sRightSize;
     private static int sCcSize;
-    private static String sLastDiag = "";
     private static final ThreadLocal<Boolean> REPLAY = new ThreadLocal<>();
     /** 记录「哪些条目是我们自己写进屏蔽表的」，对账时只撤自己的，不碰 ROM 原有项 */
     private static final Set<String> ADDED_RIGHT = new HashSet<>();
@@ -118,7 +115,6 @@ public final class StatusBarController {
             } catch (Throwable t) {
                 XLog.e("sb poll", t);
             } finally {
-                writeDiag();
                 MAIN.removeCallbacks(this);
                 MAIN.postDelayed(this, POLL_MS);
             }
@@ -257,7 +253,6 @@ public final class StatusBarController {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         try {
-                            sExpCalls++;
                             Boolean expanded = expandedFrom(param);
                             if (expanded == null) return;
                             if (expanded == sQsExpanded) return;
@@ -520,7 +515,6 @@ public final class StatusBarController {
         for (Object a : param.args) {
             if (a instanceof Boolean) return (Boolean) a;
             if (a instanceof Float) {
-                sExpFraction = (Float) a;
                 return ((Float) a) > 0.5f;
             }
             if (a instanceof Number && !(a instanceof Integer)) {
@@ -632,7 +626,7 @@ public final class StatusBarController {
     }
 
     // ------------------------------------------------------------------
-    // 配置 / 诊断
+    // 配置
     // ------------------------------------------------------------------
 
     private static boolean loadConfig(boolean force) {
@@ -683,94 +677,6 @@ public final class StatusBarController {
         sEnabled = enabled;
         if (changed) XLog.i("sb cfg on=" + enabled + " hidden=" + hidden + " qsOnly=" + qsOnly);
         return changed;
-    }
-
-    /** 把两个关键类的静态字段/方法名写进自检，方便远程定位真实 API */
-    private static String apiDump() {
-        StringBuilder sb = new StringBuilder();
-        try {
-            Class<?> u = sMiuiUtils;
-            if (u != null) {
-                sb.append("UF=");
-                int n = 0;
-                for (Field f : u.getDeclaredFields()) {
-                    if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
-                    sb.append(f.getName()).append(',');
-                    if (++n >= 6) break;
-                }
-                sb.append("UM=");
-                n = 0;
-                for (Method m : u.getDeclaredMethods()) {
-                    String nm = m.getName();
-                    if (nm.contains("Block") || nm.contains("Hide") || nm.contains("Refresh")
-                            || nm.contains("Apply") || nm.contains("List")) {
-                        sb.append(nm).append(',');
-                        if (++n >= 10) break;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            Class<?> c = sController != null ? sController.getClass() : null;
-            if (c != null) {
-                sb.append("|CM=");
-                int n = 0;
-                for (Method m : c.getDeclaredMethods()) {
-                    String nm = m.getName();
-                    if (nm.startsWith("setIcon") || nm.startsWith("getIcon")
-                            || nm.contains("IconVisib") || nm.contains("Block")) {
-                        sb.append(nm).append('/');
-                        if (++n >= 10) break;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return sb.toString();
-    }
-
-    private static void writeDiag() {
-        if (sCtx == null) return;
-        StringBuilder sb = new StringBuilder("sb2");
-        sb.append("|miui=").append(sMiuiUtils == null ? "no" : shortName(sMiuiUtils));
-        sb.append("|bl=").append(sRightSize).append("/").append(sCcSize);
-        sb.append("|ctl=").append(sController == null ? "no" : "yes");
-        sb.append("|hook=").append(HOOKED.isEmpty() ? "-" : join(HOOKED, ","));
-        sb.append("|panel=").append(PANEL_HOOKED.size());
-        sb.append("|scan=");
-        List<String> names = new ArrayList<>();
-        synchronized (SCANNED) {
-            for (String n : SCANNED.keySet()) names.add(shortNameOf(n));
-        }
-        sb.append(names.isEmpty() ? "-" : join(names, ","));
-        sb.append("|cfg=").append(sHidden.isEmpty() ? "-" : join(sHidden, ","))
-                .append("/").append(sQsOnly ? 1 : 0);
-        sb.append("|api=").append(apiDump());
-        // 只有结构性字段（miui/bl/ctl/hook/panel/scan/cfg/api）变化才写。
-        // exp 里的 sExpCalls 每次下拉动画都在变，若参与判定就变成每 800ms 写一次
-        // Settings.Global（SQLite 写入 + 全系统 observer 通知），代价不值得。
-        String structural = sb.toString();
-        if (structural.length() > 1000) structural = structural.substring(0, 1000);
-        if (structural.equals(sLastDiag)) return;
-        sLastDiag = structural;
-        String diag = structural + "|exp=" + sExpCalls + "x" + (sQsExpanded ? 1 : 0)
-                + ":" + (int) (sExpFraction * 100);
-        if (diag.length() > 1100) diag = diag.substring(0, 1100);
-        try {
-            Settings.Global.putString(sCtx.getContentResolver(), Config.KEY_SB_DIAG, diag);
-        } catch (Throwable t) {
-            XLog.e("sb diag", t);
-        }
-    }
-
-    private static String shortName(Class<?> c) {
-        String n = c.getName();
-        return n != null && n.length() > 40 ? n.substring(n.lastIndexOf('.') + 1) : n;
-    }
-
-    private static String shortNameOf(String n) {
-        return n == null ? "" : n.substring(n.lastIndexOf('.') + 1);
     }
 
     private static String join(java.util.Collection<String> set, String sep) {

@@ -61,13 +61,6 @@ public final class FollowNative {
      * 旧的「镜像挂应用窗口」路径必须关掉，否则同一时刻会有两块栏。
      */
     private static volatile boolean sNativeMode = true;
-    /**
-     * 小横条镜像跟随开关。
-     *
-     * 实测把真导航栏 alpha 藏起来之后收尾不可靠（WM 不会把容器 alpha 写回），
-     * 小横条会永久消失，所以先停用。小横条的跟随后面按状态栏同一套「原生双栏」思路再做。
-     */
-    private static final boolean NAV_MIRROR_FOLLOW = true;
     private static final int COPY_LAYER = 0x7fffffff;
     private static final int OFFSCREEN = -10000;
     /** 同一段动画里不重复挂载。 */
@@ -94,7 +87,7 @@ public final class FollowNative {
     /** 当前跟随：{mirror, statusSurface, lastLayer, posX, posY, time, tag} */
     private static volatile Object[] sActive;
 
-    // ---------------- 诊断 ----------------
+    // ---------------- 运行计数 ----------------
     private static volatile int sAttachCount;
     private static volatile int sRestoreCount;
     private static volatile int sFailCount;
@@ -105,26 +98,8 @@ public final class FollowNative {
     private static volatile String sAnimTarget = "-";
     private static volatile String sSeen = "-";
     private static volatile String sSigs = "-";
-    /** 最近 4 条事件（环形覆盖），diag 里一起报，免得只看最后一条。 */
-    private static final String[] EVENTS = new String[4];
-    private static volatile int sEventIdx;
 
-    private static void event(String msg) {
-        try {
-            EVENTS[sEventIdx++ & 3] = msg;
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static String eventRing() {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 4; i++) {
-            String v = EVENTS[(sEventIdx + i) & 3];
-            if (v == null) continue;
-            if (sb.length() > 0) sb.append('|');
-            sb.append(v);
-        }
-        return sb.length() == 0 ? "-" : sb.toString();
+    static void event(String msg) {
     }
     private static volatile boolean sDumped;
     // ---- 原生双栏探针 ----
@@ -134,6 +109,7 @@ public final class FollowNative {
     private static volatile int sSysWinAdded;    // onSystemWindowAdded 调用次数
     private static volatile String sNativeErr = "-";
     private static volatile int sRoute;   // 外观路由纠偏次数
+    private static volatile int sGuard;   // 外观区域归属守卫放行次数
     // ---- 原生控制器探针（MiuiStatusBarController）----
     private static volatile int sAnimTo;      // animateStatusBarTo
     private static volatile int sReparent;    // reparentStausBarToAppTask
@@ -147,9 +123,6 @@ public final class FollowNative {
     /** 自建的「每任务导航栏容器」（3.0 CreateBarRunnable 的等价物）。 */
     private static volatile Object sNavTaskContainer;
     private static volatile Object sNavTaskContainerParent;
-    /** 方法名 -> 调用次数（只统计 MiuiStatusBarController / BarFollowAnimationImpl）。 */
-    private static final java.util.Map<String, int[]> sCallCount =
-            new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile String sAppBarPrep = "-";
     // ---- 小横条（导航栏）跟随 ----
     private static volatile Object sNavWindow;      // type=2019 导航栏窗口
@@ -195,14 +168,28 @@ public final class FollowNative {
             XLog.e("follow native probe", t);
         }
         try {
-            hookAppearance();
         } catch (Throwable t) {
             XLog.e("follow appearance", t);
+        }
+        try {
+            FollowState.install(cl, ctx);
+        } catch (Throwable t) {
+            XLog.e("followstate", t);
+        }
+        try {
+            Follow3.install(cl, ctx);
+        } catch (Throwable t) {
+            XLog.e("follow3", t);
+        }
+        try {
+            Follow4.install(cl, ctx);
+        } catch (Throwable t) {
+            XLog.e("follow4", t);
         }
         sHooked = true;
         XLog.i("follow hooked capture=" + sCapture + " sigs=" + sSigs);
         startWatchdog();
-        startDiagLoop();
+        startMaintenanceLoop();
         healNavBar();
     }
 
@@ -437,44 +424,29 @@ public final class FollowNative {
      * 画的是 Home 栏的实时内容，所以图标、时间、电量、超级岛都是真的。
      */
     private static volatile Object sContentParent;
-    /** 4x5 颜色矩阵（SurfaceControl.setColor）：反相，用来把白图标变深色。 */
-    private static final float[] INVERT = new float[]{
-            -1f, 0f, 0f, 0f, 255f,
-            0f, -1f, 0f, 0f, 255f,
-            0f, 0f, -1f, 0f, 255f,
-            0f, 0f, 0f, 1f, 0f};
-    private static volatile int sAppearance = -1;
-    private static volatile String sAppearancePair = "-";
-    /** WM 真正下发的系统栏 appearance（真源）。 */
-    private static volatile int sSysAppearance = -1;
-    private static volatile int sSysAppearanceHits;
-
-    /** 读某个窗口请求的 insets appearance 位。 */
-    private static int appearanceOf(Object win) {
-        try {
-            Object attrs = field(win, "mAttrs");
-            Object flags = attrs == null ? null : field(attrs, "insetsFlags");
-            Object ap = flags == null ? null : field(flags, "appearance");
-            return ap instanceof Integer ? ((Integer) ap).intValue() : -1;
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
-
-    /** 把 appearance 里的明暗位应用到镜像层：浅色背景（要深色图标）时反相。 */
-    private static void applyTint(Object tx, Object surface, int appearance, int mask) {
-        if (tx == null || surface == null) return;
-        try {
-            boolean light = appearance >= 0 && (appearance & mask) != 0;
-            if (light) {
-                call(tx, "setColor", new Object[]{surface, INVERT});
-            }
-        } catch (Throwable ignored) {
-        }
-    }
 
     private static String attachBarContent() {
         try {
+            if (realAppBar()) {
+                // 3.0 的第二块栏已经用真实的 StatusBarWindowController + StatusBarInitializer
+                // 建出来了，里面的 Compose 内容就是真的状态栏，不再挂镜像。
+                Object mirror = sMirror;
+                if (mirror != null) {
+                    Object tx = newTransaction();
+                    if (tx != null) {
+                        call(tx, "remove", new Object[]{mirror});
+                        call(tx, "apply");
+                    }
+                    try {
+                        call(mirror, "release");
+                    } catch (Throwable ignored) {
+                    }
+                    sMirror = null;
+                    sMirrorSource = null;
+                    sContentParent = null;
+                }
+                return "real";
+            }
             Object appWin = sAppBarWindow;
             Object homeWin = sStatusWindow;
             if (appWin == null || homeWin == null) return "no-win";
@@ -499,16 +471,21 @@ public final class FollowNative {
             call(tx, "setAlpha", new Object[]{mirror, Float.valueOf(1f)});
             call(tx, "setLayer", new Object[]{mirror, Integer.valueOf(COPY_LAYER)});
             call(tx, "setPosition", new Object[]{mirror, Float.valueOf(0f), Float.valueOf(0f)});
-            // 明暗：镜像源是 Home 栏，就按 Home 栏拿到的 appearance 反相（8 = LIGHT_STATUS_BARS）
-            int ap = sSysAppearance >= 0 ? sSysAppearance : appearanceOf(sStatusWindow);
-            sAppearance = ap;
-            sAppearancePair = "sys" + ap;
-            applyTint(tx, mirror, ap, 8);
             call(tx, "apply");
             sContentParent = appSurface;
-            return "ok ap=" + sAppearancePair;
+            return "ok";
         } catch (Throwable t) {
             return "err:" + shortOf(t);
+        }
+    }
+
+    private static boolean realAppBar() {
+        try {
+            if (sCtx == null) return false;
+            return Settings.Global.getInt(sCtx.getContentResolver(),
+                    "hidepill_appbar_real", 0) == 1;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
@@ -793,50 +770,6 @@ public final class FollowNative {
         }
     }
 
-    /**
-     * 抓系统栏 appearance 的真源。
-     *
-     * 本机 WindowState.mAttrs.insetsFlags.appearance 恒为 0，真正算出来的值在
-     * DisplayPolicy.mLastAppearance 上（updateSystemBarAttributes 里写）。
-     * 这里 hook 该方法，把它读出来，再按 LIGHT_STATUS_BARS(8) / LIGHT_NAVIGATION_BARS(16)
-     * 决定镜像层是否反相。
-     */
-    private static void hookAppearance() {
-        Class<?> dp = XposedHelpers.findClassIfExists(
-                "com.android.server.wm.DisplayPolicy", sCl);
-        if (dp == null) {
-            sNativeErr = sNativeErr + " no-DP";
-            return;
-        }
-        try {
-            XposedBridge.hookAllMethods(dp, "updateSystemBarAttributes", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        Object policy = param.thisObject;
-                        sDisplayPolicy = policy;
-                        Field f = policy.getClass().getDeclaredField("mLastAppearance");
-                        f.setAccessible(true);
-                        Object v = f.get(policy);
-                        if (v instanceof Integer) {
-                            int ap = ((Integer) v).intValue();
-                            if (ap != sSysAppearance) {
-                                sSysAppearance = ap;
-                                sSysAppearanceHits++;
-                                sContentParent = null;   // 让内容重挂，写入新配色
-                                attachBarContent();
-                            }
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }
-            });
-            XLog.i("follow: appearance hook ok (mLastAppearance)");
-        } catch (Throwable t) {
-            sNativeErr = sNativeErr + " appH:" + shortOf(t);
-        }
-    }
-
     /** 开机救场：导航栏 alpha 拉回 1（真栏位置不动，只写 alpha=1 + 位置归零）。 */
     private static void healNavBar() {
         for (int i = 0; i < 4; i++) {
@@ -915,7 +848,7 @@ public final class FollowNative {
      * 3.0 的跟随本体是 MiuiStatusBarController（reparentStausBarToAppTask / animateStatusBarTo），
      * 它由 BarFollowAnimationImpl#startStatusBarAnimation(TransitionInfo) 从 WM 过渡里触发，
      * 且被 BarFollowAnimationUtils.MULTIS_STATUSBAR_ENABLED() 门控。
-     * 本机这四件事是否真的发生还没验证过 —— 先只计数 + 把门控放开，看 diag 里的 fnN。
+     * 仅保留功能所需的原生门控与外观路由。
      */
     private static void hookNativeFollow() {
         Class<?> utils = XposedHelpers.findClassIfExists(
@@ -926,7 +859,6 @@ public final class FollowNative {
                         new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) {
-                                sMultiGate++;
                                 // 门控放开：只有为 true 时 animateStatusBarTo 才会真正插值
                                 if (enabled()) param.setResult(Boolean.TRUE);
                             }
@@ -946,17 +878,9 @@ public final class FollowNative {
         Class<?> ctl = XposedHelpers.findClassIfExists(
                 "com.android.server.wm.MiuiStatusBarController", sCl);
         if (ctl != null) {
-            probeCount(ctl, "animateStatusBarTo", 4);
-            probeCount(ctl, "reparentStausBarToAppTask", 5);
-            probeCount(ctl, "updateBarAlpha", 6);
-            probeCount(ctl, "updateStatusBarAlpha", 6);
-            probeCount(ctl, "updateAppBarAlpha", 6);
-            probeCount(ctl, "updateStatusBar", 7);
         } else {
             sNativeErr = sNativeErr + " no-Ctl";
         }
-        countAll(impl);
-        countAll(ctl);
         try {
             Class<?> ws = XposedHelpers.findClassIfExists(
                     "com.android.server.wm.WindowState", sCl);
@@ -966,13 +890,14 @@ public final class FollowNative {
                 XposedBridge.hookMethod(route, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        // 只纠 display 0；返回值高位是 statusId 位，原生用它选栏
+                        // 只纠 display 0。OS4 的 SystemUI 只实现了一块真正的状态栏视图
+                        // （StatusBarModePerDisplayRepository 按 displayId==0 过滤），
+                        // 所以把应用栏的 appearance 统一投给 display 0 的真栏；
+                        // 第二块栏是它的镜像，图标明暗自然跟着走（3.0 双栏外观的等价做法）。
                         Object a = param.args != null && param.args.length > 1
                                 ? param.args[1] : null;
-                        if (!routeFixOn()) return;
                         if (a instanceof Integer && ((Integer) a).intValue() == 0) {
                             param.setResult(Integer.valueOf(0));
-                            sRoute++;
                         }
                     }
                 });
@@ -981,97 +906,26 @@ public final class FollowNative {
         } catch (Throwable t) {
             sNativeErr = sNativeErr + " route:" + shortOf(t);
         }
-        probeCount(impl, "startStatusBarAnimation", 0);
-        probeCount(impl, "updateBarState", 1);
-        probeCount(impl, "onSystemWindowAdded", 2);
-        probeCount(impl, "systemReady", 3);
-    }
-
-    /** 给一个类的所有方法挂计数（按方法名聚合）。 */
-    private static void countAll(Class<?> cls) {
-        if (cls == null) return;
+        /*
+         * 路由被强制成 0 后，DisplayPolicy 里的 3.0 区域归属守卫仍按区域 map 的
+         * statusId（应用任务 = 1）判断，会把 display 0 的应用 appearance 当成
+         * 「这块区域属于另一块栏」直接 return —— mLastAppearance 不更新，
+         * SystemUI 也收不到新 appearance。表现就是进入二级页面/返回后图标明暗
+         * 一直停在旧状态，与背景同色看不清。这里放行（等同把归属改判给 display 0）。
+         */
         try {
-            Method[] ms = cls.getDeclaredMethods();
-            for (int i = 0; i < ms.length; i++) {
-                final String n = ms[i].getName();
-                if (n.startsWith("lambda$") || n.startsWith("-$$Nest$")) continue;
-                try {
-                    ms[i].setAccessible(true);
-                    XposedBridge.hookMethod(ms[i], new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            int[] c = sCallCount.get(n);
-                            if (c == null) {
-                                c = new int[]{0};
-                                sCallCount.put(n, c);
-                            }
-                            c[0]++;
-                        }
-                    });
-                } catch (Throwable ignored) {
-                }
-            }
-        } catch (Throwable t) {
-            sNativeErr = "count:" + shortOf(t);
-        }
-    }
-
-    /** 把计数按次数排序取前 10，拼成 "名字:次数" 便于一行看完。 */
-    private static String topCalls() {
-        try {
-            java.util.List<java.util.Map.Entry<String, int[]>> list =
-                    new java.util.ArrayList<>(sCallCount.entrySet());
-            java.util.Collections.sort(list, new java.util.Comparator<
-                    java.util.Map.Entry<String, int[]>>() {
-                @Override
-                public int compare(java.util.Map.Entry<String, int[]> a,
-                                   java.util.Map.Entry<String, int[]> b) {
-                    return Integer.compare(b.getValue()[0], a.getValue()[0]);
-                }
-            });
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < list.size() && i < 10; i++) {
-                if (sb.length() > 0) sb.append(',');
-                sb.append(list.get(i).getKey()).append(':')
-                        .append(list.get(i).getValue()[0]);
-            }
-            return sb.length() == 0 ? "-" : sb.toString();
-        } catch (Throwable t) {
-            return "err";
-        }
-    }
-
-    private static void probeCount(Class<?> cls, String name, final int kind) {
-        try {
-            XposedBridge.hookAllMethods(cls, name, new XC_MethodHook() {
+            Method guard = impl.getDeclaredMethod("checkTaskBarAppearanceChangedByStatusId",
+                    int.class, java.util.ArrayList.class);
+            guard.setAccessible(true);
+            XposedBridge.hookMethod(guard, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (kind == 0) {
-                        sStartBar++;
-                        event("N:startBar" + param.args.length);
-                    } else if (kind == 4) {
-                        sAnimTo++;
-                        event("N:animTo" + param.args.length);
-                    } else if (kind == 5) {
-                        sReparent++;
-                        event("N:reparent");
-                    } else if (kind == 6) {
-                        sBarAlpha++;
-                    } else if (kind == 7) {
-                        sUpdStatus++;
-                    } else if (kind == 1) {
-                        sUpdateState++;
-                    } else if (kind == 2) {
-                        sSysWinAdded++;
-                        Object a0 = param.args != null && param.args.length > 0
-                                ? param.args[0] : null;
-                        event("N:winAdded" + (a0 == null ? "?"
-                                : a0.getClass().getSimpleName()));
-                    }
+                    param.setResult(Boolean.FALSE);
                 }
             });
+            XLog.i("follow: task bar appearance guard bypassed");
         } catch (Throwable t) {
-            sNativeErr = name + ":" + shortOf(t);
+            sNativeErr = sNativeErr + " guard:" + shortOf(t);
         }
     }
 
@@ -1142,7 +996,8 @@ public final class FollowNative {
      *   mRecentsDisplayId    = int（>=0 表示最近任务）
      */
     private static void onReady(Object transition, Object tx) {
-        if (!enabled() || transition == null) return;
+        // 状态栏跟随 / 小横条跟随是两个独立开关，任一个开着都要走过渡入口
+        if (!anyFollowEnabled() || transition == null) return;
         if (sActive != null) return;
         Collection<?> changes = valuesOf(field(transition, "mChanges"));
         if (changes == null || changes.isEmpty()) {
@@ -1251,10 +1106,9 @@ public final class FollowNative {
 
     /** 兜底：窗口级动画。只跟应用主窗口（type=1），状态栏/面板一律不跟。 */
     private static void onAnimStart(Object animator, Object tx) {
-        if (!enabled()) {
-            if (sActive != null) restore("disabled", null);
-            return;
-        }
+        if (!enabled() && sActive != null) restore("disabled", null);
+        if (!navEnabled() && sNavActive != null) restoreNav("disabled");
+        if (!anyFollowEnabled()) return;
         Object target = field(animator, "mAnimatable");
         if (target == null) return;
         String cn = target.getClass().getName();
@@ -1318,10 +1172,13 @@ public final class FollowNative {
         if (sNativeMode) {
             // 交给原生双栏搬位置/做 alpha，我们只负责把像素喂进第二块栏；
             // 小横条没有对应的原生双栏，仍然用镜像跟随。
-            attachBarContent();
-            if (NAV_MIRROR_FOLLOW) attachNav(parent, tag);
+            // 两个功能各自看自己的开关，互不联动。
+            if (enabled()) attachBarContent();
+            if (navEnabled()) attachNav(parent, tag);
             return;
         }
+        if (navEnabled()) attachNav(parent, tag);
+        if (!enabled()) return;
         Object[] cur = sActive;
         if (cur != null
                 && System.currentTimeMillis() - ((Long) cur[5]).longValue() < REATTACH_GUARD_MS) {
@@ -1371,9 +1228,8 @@ public final class FollowNative {
         call(use, "show", new Object[]{mirror});
         call(use, "setAlpha", new Object[]{mirror, Float.valueOf(1f)});
         call(use, "setLayer", new Object[]{mirror, Integer.valueOf(COPY_LAYER)});
-        final boolean hold = holdOn();
         call(use, "setPosition", new Object[]{mirror,
-                Float.valueOf(offX), Float.valueOf(offY + (hold ? 200 : 0))});
+                Float.valueOf(offX), Float.valueOf(offY)});
         if (own) call(use, "apply");
 
         // [0]mirror [1]statusSurface [2]lastLayer [3]posX [4]posY [5]time [6]tag
@@ -1393,7 +1249,7 @@ public final class FollowNative {
             public void run() {
                 if (sActive == mine) restore("timer", null);
             }
-        }, hold ? 20000L : SAFETY_MS);
+        }, SAFETY_MS);
     }
 
     /** 真栏被移出屏幕后 WM 每帧还会自己写位置；每 16ms 重写一次，保证过渡期间不露头。 */
@@ -1428,8 +1284,6 @@ public final class FollowNative {
     private static void restore(String why, Object source) {
         Object[] a = sActive;
         if (a == null) return;
-        // 调试：hold 打开时不做任何收尾，方便截图确认复制条位置（清掉 hold 后看门狗会还原）
-        if (holdOn() && !"disabled".equals(why)) return;
         if (source != null) {
             boolean match = a[7] == source || a[8] == source;
             if (!match) return;
@@ -1558,29 +1412,7 @@ public final class FollowNative {
         }
     }
 
-    // ================================================================ 开关 / 看门狗 / 诊断
-
-    /** 调试键：1 = 挂上后不收尾，并把复制条下移 200px（截图验证渲染用）。 */
-    private static boolean holdOn() {
-        if (sCtx == null) return false;
-        try {
-            return Settings.Global.getInt(sCtx.getContentResolver(),
-                    "hidepill_follow_hold", 0) != 0;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    /** 外观路由纠偏开关（hidepill_route_fix，默认 1）。关掉用于定位小横条/配色问题。 */
-    private static boolean routeFixOn() {
-        if (sCtx == null) return true;
-        try {
-            return Settings.Global.getInt(sCtx.getContentResolver(),
-                    "hidepill_route_fix", 1) != 0;
-        } catch (Throwable t) {
-            return true;
-        }
-    }
+    // ================================================================ 开关 / 看门狗
 
     private static boolean enabled() {
         if (sCtx == null) return false;
@@ -1591,11 +1423,29 @@ public final class FollowNative {
         }
     }
 
+    /** 小横条跟随开关（独立于状态栏跟随）。 */
+    private static boolean navEnabled() {
+        if (sCtx == null) return false;
+        try {
+            return Settings.Global.getInt(sCtx.getContentResolver(),
+                    Config.KEY_NAV_FOLLOW, 0) != 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean anyFollowEnabled() {
+        return enabled() || navEnabled();
+    }
+
     private static void startWatchdog() {
         MAIN.postDelayed(new Runnable() {
             @Override
             public void run() {
                 try {
+                    // 运行中关掉开关：把还挂着的部分收回来
+                    if (!enabled() && sActive != null) restore("disabled", null);
+                    if (!navEnabled() && sNavActive != null) restoreNav("disabled");
                     Object[] na = sNavActive;
                     if (na != null && System.currentTimeMillis()
                             - ((Long) na[5]).longValue() > ACTIVE_TIMEOUT_MS) {
@@ -1604,8 +1454,7 @@ public final class FollowNative {
                     Object[] a = sActive;
                     if (a != null) {
                         long born = ((Long) a[5]).longValue();
-                        if (!holdOn()
-                                && System.currentTimeMillis() - born > ACTIVE_TIMEOUT_MS) {
+                        if (System.currentTimeMillis() - born > ACTIVE_TIMEOUT_MS) {
                             restore("timeout", null);
                         }
                     }
@@ -1617,55 +1466,19 @@ public final class FollowNative {
         }, 3000L);
     }
 
-    private static void startDiagLoop() {
+    private static void startMaintenanceLoop() {
         MAIN.postDelayed(new Runnable() {
             @Override
             public void run() {
-                writeDiag();
                 // 第二块栏重布局/旋转后会换窗口 surface，定时空闲时补挂一次内容
-                if (sNativeMode && sAppBarWindow != null && sActive == null) {
+                if (enabled() && sNativeMode && sAppBarWindow != null && sActive == null) {
                     attachBarContent();
                 }
-                // 导航栏镜像跟随已停用：这里只保证真导航栏一直可见（alpha=1）
-                if (!NAV_MIRROR_FOLLOW) forceNavVisible();
+                // 小横条跟随关掉时保证真导航栏可见（alpha=1），避免上次收尾没还原
+                if (!navEnabled()) forceNavVisible();
                 MAIN.postDelayed(this, 1500L);
             }
         }, 2000L);
-    }
-
-    private static void writeDiag() {
-        if (sCtx == null) return;
-        try {
-            Settings.Global.putString(sCtx.getContentResolver(), Config.KEY_FOLLOW_DIAG, summary());
-        } catch (Throwable ignored) {
-        }
-    }
-
-    static String summary() {
-        return "fnHook=" + (sHooked ? 1 : 0)
-                + " fnOn=" + (enabled() ? 1 : 0)
-                + " fnBar=" + (sStatusWindow != null ? 1 : 0)
-                + " fnCap=" + sCapture
-                + " fnAnim=" + sAnimCount
-                + " fnAEnd=" + sAnimEnd
-                + " fnTgt=" + sAnimTarget
-                + " fnSeen=" + sSeen
-                + " fnAct=" + (sActive != null ? 1 : 0)
-                + " fnAtt=" + sAttachCount
-                + " fnRst=" + sRestoreCount
-                + " fnFail=" + sFailCount
-                + " fnSig=" + sSigs
-                + " fnErr=" + sLastErr
-                + " fnBr=" + sLastBranch
-                + " fnN=" + sStartBar + "/" + sUpdateState + "/" + sSysWinAdded
-                + "/" + sMultiGate + " " + sNativeErr
-                + " fnC=" + sAnimTo + "/" + sReparent + "/" + sBarAlpha + "/" + sUpdStatus
-                + " fnAB=" + (sAppBarWindow != null ? 1 : 0) + " " + sAppBarPrep
-                + " fnM=" + topCalls() + " fnRt=" + sRoute
-                + " fnNav=" + sNavAtt + "/" + (sNavWindow != null ? 1 : 0) + " " + sNavBranch
-                + " fnAp=" + sAppearancePair + "/h" + sSysAppearanceHits
-                + " fnNP=" + sNavParentInfo
-                + " fnEv=" + eventRing();
     }
 
     /** 记录最近见过的被动画对象类型（去重，最多 5 个）。 */

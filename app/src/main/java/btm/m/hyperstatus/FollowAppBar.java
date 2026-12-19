@@ -92,6 +92,23 @@ final class FollowAppBar {
                 XLog.e("appbar hook " + names[i], t);
             }
         }
+        // 3.0 里每块状态栏都有自己的 StatusBarWindowController；4.0 只有一个，
+        // Home 控制器收到的 force/visibility/旋转/高度更新，第二块真实控制器也要收到。
+        String[] forwards = {"apply", "calculateStatusBarLocationsForAllRotations",
+                "refreshStatusBarHeight"};
+        for (int i = 0; i < forwards.length; i++) {
+            try {
+                XposedBridge.hookAllMethods(impl, forwards[i], new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        forwardToReal(param.thisObject, param.method.getName(),
+                                param.args);
+                    }
+                });
+            } catch (Throwable t) {
+                XLog.e("appbar forward " + forwards[i], t);
+            }
+        }
         XLog.i("appbar: hooks installed");
     }
 
@@ -102,7 +119,6 @@ final class FollowAppBar {
         if (sCreated || sRetrying) return;
         sRetrying = true;
         sState = "got:" + from;
-        publish(null);
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
             int attempt = 0;
 
@@ -119,7 +135,6 @@ final class FollowAppBar {
                     sState = "create:" + t.getClass().getSimpleName() + ":" + t.getMessage();
                     XLog.e("appbar create", t);
                 }
-                publish(null);
                 if (!sCreated && attempt < 8) {
                     new android.os.Handler(android.os.Looper.getMainLooper())
                             .postDelayed(this, 1500L);
@@ -131,28 +146,12 @@ final class FollowAppBar {
     }
 
     private static volatile boolean sRetrying;
+    private static volatile Object sRealController;
+    private static volatile String sRealState = "-";
     private static volatile android.content.Context sWinCtx;
     private static volatile View sRoot;
     private static volatile WindowManager sWm;
     private static volatile WindowManager.LayoutParams sMainLp;
-
-    /** 把建窗状态写进 Settings.Global，方便 adb 直接读（SystemUI 有 WRITE_SECURE_SETTINGS）。 */
-    private static void publish(Throwable t) {
-        android.content.Context ctx = sWinCtx;
-        if (ctx == null) {
-            Object c = sController;
-            ctx = c == null ? null : (android.content.Context) getField(c, "mContext");
-        }
-        if (ctx == null) return;
-        String msg = "made=" + (sCreated ? 1 : 0) + " retry=" + (sRetrying ? 1 : 0)
-                + " apHits=" + sApHits + " apLast=" + sApLast
-                + " state=" + sState + (t == null ? "" : " ex=" + t);
-        try {
-            android.provider.Settings.Global.putString(
-                    ctx.getContentResolver(), "hidepill_appbar_diag", msg);
-        } catch (Throwable ignored) {
-        }
-    }
 
     private static void create() {
         Object controller = sController;
@@ -190,6 +189,18 @@ final class FollowAppBar {
             sState = "no-wm";
             return;
         }
+        sWinCtx = winCtx;
+        try {
+            android.provider.Settings.Global.putInt(
+                    winCtx.getContentResolver(), "hidepill_appbar_real", 0);
+        } catch (Throwable ignored) {
+        }
+        if (tryCreateReal(winCtx, wm, controller)) {
+            sCreated = true;
+            sState = "real second StatusBarWindowController";
+            XLog.i("appbar: " + sState);
+            return;
+        }
         WindowManager.LayoutParams[] rotations = new WindowManager.LayoutParams[4];
         WindowManager.LayoutParams main = null;
         boolean nativeLp = true;
@@ -224,16 +235,8 @@ final class FollowAppBar {
         }
         WindowManager.LayoutParams lp = main;
         // 内容先留空（透明），像素由 system_server 挂镜像表面进来。
-        // 调试键 hidepill_appbar_probe=1 时刷成纯红：用来判断这块栏在应用里有没有被显示出来。
         View root = new View(winCtx);
-        boolean probe = false;
-        try {
-            probe = android.provider.Settings.Global.getInt(
-                    winCtx.getContentResolver(), "hidepill_appbar_probe", 0) != 0;
-        } catch (Throwable ignored) {
-        }
-        root.setBackgroundColor(probe ? 0xFFFF0000 : Color.TRANSPARENT);
-        if (probe) sState = "probe-red";
+        root.setBackgroundColor(Color.TRANSPARENT);
         sRoot = root;
         sWm = wm;
         sMainLp = lp;
@@ -243,7 +246,6 @@ final class FollowAppBar {
             sState = "added type=" + lp.type + " title=" + lp.getTitle()
                     + " alpha=" + lp.alpha;
             XLog.i("appbar: " + sState);
-            publish(null);
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                     new Runnable() {
                         @Override
@@ -268,6 +270,169 @@ final class FollowAppBar {
     }
 
     /**
+     * 按 3.0 的 MultiStatusBarWindowController / StatusBarInitializer 结构，
+     * 用 4.0 自己的 Dagger 工厂造第二块真正的状态栏窗口 + 真正的系统栏内容。
+     *
+     * <p>3.0 的 per-token 栈在 4.0 被删掉了，只留下按 display 的工厂；这里从
+     * StatusBarWindowControllerStore 取出 4.0 的 controllerFactory 和
+     * StatusBarInitializer 工厂，为同一个 display(0) 再造一份。失败时返回 false，
+     * 调用方继续走旧的“空窗口 + system_server 镜像”兜底。
+     */
+    private static void forwardToReal(Object home, String method, Object[] args) {
+        Object second = sRealController;
+        if (second == null || home == null || home != sController) return;
+        try {
+            if ("apply".equals(method) && args != null && args.length > 0) {
+                setField(second, "mCurrentState", args[0]);
+            }
+            call(second, method, args == null ? new Object[0] : args);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean tryCreateReal(Context winCtx, WindowManager wm,
+                                         Object homeController) {
+        Object second = null;
+        Object view = null;
+        Object initializer = null;
+        Object config = null;
+        Object listener = null;
+        boolean added = false;
+        boolean listenerAdded = false;
+        try {
+            Object store = dependency(
+                    "com.android.systemui.statusbar.window.StatusBarWindowControllerStore");
+            if (store == null) {
+                sRealState = "no-store";
+                return false;
+            }
+            Object factory = getField(store, "controllerFactory");
+            config = getField(homeController, "mStatusBarConfigurationController");
+            Object insets = getField(homeController, "mContentInsetsProvider");
+            if (factory == null || config == null || insets == null) {
+                sRealState = "no-factory";
+                return false;
+            }
+            second = call(factory, "create", winCtx, wm, config, insets,
+                    Integer.valueOf(0));
+            if (second == null) {
+                sRealState = "create-null";
+                return false;
+            }
+            view = getField(second, "mStatusBarWindowView");
+            if (!(view instanceof View)) {
+                sRealState = "no-view";
+                return false;
+            }
+            call(view, "setStatusBarConfigurationController", config);
+
+            // 从 4.0 Dagger 组件里取出 same-display 的 initializer 工厂与依赖。
+            Object outer = getField(factory, "this$0");
+            Object component = getField(outer, "referenceSysUIComponentImpl");
+            Object initStoreProvider = getField(component,
+                    "multiDisplayStatusBarInitializerStoreProvider");
+            Object initStore = call(initStoreProvider, "get");
+            Object homeInit = call(initStore, "forDisplay", Integer.valueOf(0));
+            if (homeInit == null) {
+                sRealState = "no-home-init";
+                return false;
+            }
+            Object initFactory = getField(initStore, "factory");
+            Object rootFactory = getField(homeInit, "statusBarRootFactory");
+            Object componentFactory = getField(homeInit, "componentFactory");
+            Object repo = getField(homeInit, "statusBarModePerDisplayRepository");
+            if (initFactory == null || rootFactory == null
+                    || componentFactory == null || repo == null) {
+                sRealState = "no-init-deps";
+                return false;
+            }
+            initializer = call(initFactory, "create", Integer.valueOf(0), second,
+                    repo, rootFactory, componentFactory);
+            if (initializer == null) {
+                sRealState = "init-null";
+                return false;
+            }
+
+            // 3.0 的第二块栏是独立 StatusBarWindowController：LP 由控制器生成，
+            // 只改 type/title（2041 / StatusBar1），保留系统给它的 insets/旋转配置。
+            WindowManager.LayoutParams[] rotations =
+                    new WindowManager.LayoutParams[4];
+            for (int i = 0; i < 4; i++) {
+                Object lpObj = call(second, "getBarLayoutParamsForRotation",
+                        Integer.valueOf(i));
+                if (!(lpObj instanceof WindowManager.LayoutParams)) {
+                    sRealState = "no-lp";
+                    return false;
+                }
+                WindowManager.LayoutParams lp =
+                        (WindowManager.LayoutParams) lpObj;
+                lp.type = TYPE_APP_BAR;
+                lp.setTitle(TITLE);
+                lp.alpha = 1f;
+                // 内容由真正的 StatusBarWindowView/Compose 提供；不要抢触摸，
+                // 下拉通知栏仍由 Home 那块状态栏窗口处理。
+                lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                rotations[i] = lp;
+            }
+            int rot = winCtx.getDisplay().getRotation();
+            WindowManager.LayoutParams main =
+                    detach(rotations[rot >= 0 && rot < 4 ? rot : 0]);
+            try {
+                Field pf = WindowManager.LayoutParams.class.getField(
+                        "paramsForRotation");
+                pf.set(main, rotations);
+            } catch (Throwable ignored) {
+            }
+            setField(second, "mLp", main);
+            Object lpChanged = getField(second, "mLpChanged");
+            if (lpChanged instanceof WindowManager.LayoutParams) {
+                ((WindowManager.LayoutParams) lpChanged).copyFrom(main);
+            }
+
+            // 先启动系统自己的 StatusBarInitializer（Compose 内容 + HomeStatusBarComponent），
+            // 再把真正的 StatusBarWindowView 交给 WindowManager。
+            call(initializer, "start");
+            wm.addView((View) view, main);
+            added = true;
+            setField(second, "mIsAttached", Boolean.TRUE);
+            call(second, "refreshStatusBarHeight");
+            call(second, "calculateStatusBarLocationsForAllRotations");
+            call(second, "apply", getField(second, "mCurrentState"));
+            listener = getField(second, "mConfigurationListener");
+            if (listener != null) {
+                call(config, "addCallback", listener);
+                listenerAdded = true;
+            }
+
+            sRealController = second;
+            sRoot = (View) view;
+            sWm = wm;
+            sMainLp = main;
+            sRealState = "ok";
+            try {
+                android.provider.Settings.Global.putInt(
+                        winCtx.getContentResolver(), "hidepill_appbar_real", 1);
+            } catch (Throwable ignored) {
+            }
+            return true;
+        } catch (Throwable t) {
+            sRealState = "ex:" + t.getClass().getSimpleName() + ":"
+                    + t.getMessage();
+            try {
+                if (listenerAdded && listener != null) {
+                    call(config, "removeCallback", listener);
+                }
+                if (added && view != null) {
+                    wm.removeView((View) view);
+                }
+            } catch (Throwable ignored) {
+            }
+            return false;
+        }
+    }
+
+    /**
      * 把窗口 alpha 从 0 转正到 1。
      *
      * 建窗时先透明上线是为了避开 attach 瞬间的白块；转正之后「看不看得见」完全交给
@@ -288,11 +453,9 @@ final class FollowAppBar {
             wm.updateViewLayout(root, copy);
             sMainLp = copy;
             sState = sState + " promoted";
-            publish(null);
             XLog.i("appbar: promoted alpha=1");
         } catch (Throwable t) {
             sState = sState + " promote:" + t.getClass().getSimpleName();
-            publish(t);
             XLog.e("appbar promote", t);
         }
     }
@@ -320,8 +483,10 @@ final class FollowAppBar {
             if (lp == null) return null;
             lp.type = TYPE_APP_BAR;
             lp.setTitle(TITLE);
-            // 先透明、不可触摸上线；native 会在动画里自己把 alpha 推上去
-            lp.alpha = 0f;
+            // 3.0 里第二块状态栏就是个正常窗口：创建时 alpha 就是 1，显隐由 WM 侧
+            // 容器 alpha（updateHomeBarAlpha / updateAppBarAlpha）决定。
+            // 之前给 0f 再靠 promote() 转正，快速重建/开合时没人转正就会「应用上没有状态栏」。
+            lp.alpha = 1f;
             lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                     | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
             return lp;
@@ -370,7 +535,7 @@ final class FollowAppBar {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                 | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH;
-        lp.alpha = 0f;
+        lp.alpha = 1f;
         try {
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams
                     .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
@@ -409,47 +574,58 @@ final class FollowAppBar {
         return null;
     }
 
-    private static volatile int sApHits;
-    private static volatile int sApLast = -1;
-
-    /**
-     * 在 SystemUI 里看外观回调有没有真的到达（以及带的是哪个 appearance）。
-     * 只用于诊断：WM 下发的 appearance 若根本到不了 SystemUI，图标就不会变色。
-     */
-    static void hookAppearanceReceiver(ClassLoader cl, android.content.Context ctx) {
-        String[] names = {
-                "com.android.systemui.statusbar.phone.CentralSurfacesImpl",
-                "com.android.systemui.statusbar.StatusBar",
-                "com.android.systemui.statusbar.phone.StatusBar"
-        };
-        for (int i = 0; i < names.length; i++) {
-            Class<?> c = XposedHelpers.findClassIfExists(names[i], cl);
-            if (c == null) continue;
-            try {
-                XposedBridge.hookAllMethods(c, "onSystemBarAttributesChanged", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        try {
-                            Object[] a = param.args;
-                            if (a != null && a.length > 1 && a[1] instanceof Integer) {
-                                sApLast = ((Integer) a[1]).intValue();
-                                sApHits++;
-                                publish(null);
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                });
-                XLog.i("appbar: appearance receiver hooked on " + names[i]);
-            } catch (Throwable t) {
-                XLog.e("appbar appearance hook " + names[i], t);
+    private static void setField(Object o, String name, Object value) {
+        if (o == null) return;
+        try {
+            Class<?> c = o.getClass();
+            while (c != null) {
+                try {
+                    Field f = c.getDeclaredField(name);
+                    f.setAccessible(true);
+                    f.set(o, value);
+                    return;
+                } catch (NoSuchFieldException e) {
+                    c = c.getSuperclass();
+                }
             }
+        } catch (Throwable ignored) {
         }
     }
 
-    static String summary() {
-        return "abOn=" + (sController != null ? 1 : 0)
-                + " abMade=" + (sCreated ? 1 : 0)
-                + " abState=" + sState;
+    private static Object dependency(String className) {
+        try {
+            Class<?> dep = Class.forName("com.android.systemui.Dependency", false, sCl);
+            Class<?> iface = Class.forName(className, false, sCl);
+            Method get = dep.getMethod("get", Class.class);
+            return get.invoke(null, iface);
+        } catch (Throwable t) {
+            return null;
+        }
     }
+
+    private static Object call(Object o, String name, Object... args) {
+        if (o == null) return null;
+        int want = args == null ? 0 : args.length;
+        try {
+            Class<?> c = o.getClass();
+            while (c != null) {
+                Method[] ms = c.getDeclaredMethods();
+                for (int i = 0; i < ms.length; i++) {
+                    Method m = ms[i];
+                    if (!m.getName().equals(name)) continue;
+                    if (m.getParameterTypes().length != want) continue;
+                    try {
+                        m.setAccessible(true);
+                        return m.invoke(o, args);
+                    } catch (Throwable t) {
+                        continue;
+                    }
+                }
+                c = c.getSuperclass();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
 }

@@ -7,6 +7,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import btm.m.hyperstatus.ui.component.PagerNavigationSpringSpec
 import btm.m.hyperstatus.ui.util.PageScaffold
+import btm.m.hyperstatus.ui.util.ApplySystemBars
 import btm.m.hyperstatus.ui.util.isInDarkTheme
 import btm.m.hyperstatus.ui.util.rememberBlurBackdrop
 import kotlinx.coroutines.Dispatchers
@@ -103,7 +105,7 @@ class MainActivity : ComponentActivity() {
 
     private fun grant(onDone: (String) -> Unit) = runSu(
         "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS",
-        "已授权",
+        "已获取 Root 权限",
         onDone,
     )
 
@@ -117,6 +119,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         ui = UiPrefs(this)
 
         setContent {
@@ -135,6 +138,7 @@ class MainActivity : ComponentActivity() {
             }
 
             MiuixTheme(controller = controller) {
+                ApplySystemBars(isInDarkTheme())
                 MainScreen(
                     themeMode = themeMode,
                     floatingNav = floatingNav,
@@ -585,8 +589,8 @@ class MainActivity : ComponentActivity() {
                     )
                     if (!granted) {
                         BasicComponent(
-                            title = "授予写入设置权限",
-                            summary = "没有这个权限，设置存不下来，也检测不了激活状态",
+                            title = "获取 Root 权限",
+                            summary = "需要 Root 权限：点击后会弹出 Root 授权，授予后才能写入系统设置、保存开关并检测模块状态",
                             onClick = onGrant,
                         )
                     }
@@ -636,7 +640,7 @@ class MainActivity : ComponentActivity() {
                     ArrowPreference(
                         title = "小横条功能",
                         // 固定描述，不显示启用状态
-                        summary = "隐藏桌面底部的手势小横条",
+                        summary = "隐藏桌面底部的手势小横条、小横条跟随应用动画",
                         onClick = onOpenPillFeature,
                         // 总开关关闭时也允许进入子页（页内开关会置灰并提示），
                         // 否则会变成「关掉总开关后功能页完全点不进去」。
@@ -774,7 +778,7 @@ class MainActivity : ComponentActivity() {
             item {
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
                     AboutRow("版本", BuildConfig.VERSION_NAME)
-                    AboutRow("界面框架", "Miuix 0.9.5-rc05")
+                    AboutRow("界面框架", "Miuix 0.9.5-rc06")
                     AboutRow("作用域", "com.android.systemui")
                 }
             }
@@ -793,6 +797,15 @@ class MainActivity : ComponentActivity() {
                         title = "反馈与建议",
                         summary = "https://www.coolapk.com/u/35129774",
                         onClick = { openUrl("https://www.coolapk.com/u/35129774") },
+                    )
+                    BasicComponent(
+                        title = "赞助",
+                        summary = "扫码支持 HyperStatus 的后续开发",
+                        onClick = {
+                            startActivity(
+                                Intent(this@MainActivity, SponsorActivity::class.java)
+                            )
+                        },
                     )
                 }
             }
@@ -860,7 +873,7 @@ private fun activationHint(
             "LSPosed · 已注入，但钩子一个都没挂上"
         }
 
-    Activation.NoPermission -> "缺少写入设置权限，无法检测激活状态"
+    Activation.NoPermission -> "尚未获取 Root 权限，无法检测模块状态；请先点下方「获取 Root 权限」"
     Activation.Inactive ->
         if (lastSeen > 0) {
             "上次生效 ${agoText(lastSeen)} · 改动后请重启系统界面"

@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
@@ -14,10 +14,11 @@ android {
         targetSdk = 37
                 // versionCode 只是「安装序号」：Android 要求覆盖安装时递增，
         // 所以它跟对外版本号解耦，改动编译出包时按需 +1 即可。
-        versionCode = 145
-                // 对外版本号：测试期用 0.1.x-rcNN 这种语义化写法，
-        // 只有功能真正可用（比如状态栏跟随做完）才推进到下一个 0.1.x。
-        versionName = "0.1.1-rc01"
+        versionCode = 177
+                // 对外版本号：预发布 0.x.x-rcxx、正式版 0.x.x，x 为数字占位。
+        // 开发期间 name 不动，每次出包只 +1 versionCode；
+        // 对外发布时才改 name（预发布进 rcxx，正式版进第三位）。
+        versionName = "0.1.1-rc02"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

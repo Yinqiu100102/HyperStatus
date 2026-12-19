@@ -59,11 +59,6 @@ public class Hook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             XLog.e("install app bar", t);
         }
-        try {
-            FollowAppBar.hookAppearanceReceiver(lpparam.classLoader, (android.content.Context) null);
-        } catch (Throwable t) {
-            XLog.e("hook appearance receiver", t);
-        }
         hookOnDraw(lpparam, CLS_HANDLE);
         hookOnDraw(lpparam, CLS_QS_HANDLE);
         hookTaskStackListener(lpparam);

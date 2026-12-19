@@ -1,7 +1,7 @@
 # HyperStatus 项目文档
 
 > 随进度实时更新。**每次改动完成后必须同步改写本文件的「当前进度」「进度记录」两节。**
-> 最后更新：2026-12-13
+> 最后更新：2026-12-19
 
 ---
 
@@ -12,7 +12,7 @@
 
 ### 核心方向（按重要性）
 
-1. **状态栏跟随应用动画**（主线，未完成）
+1. **状态栏跟随应用动画**（主线，实验可用）
    打开/关闭应用时，状态栏跟着应用窗口的卡片动画一起缩放/位移/收尾。
    - HyperOS 3.0.x 系统自带；
    - HyperOS 4 只保留了代码、没有创建第二块状态栏窗口，所以功能失效；
@@ -22,6 +22,8 @@
    另可设为「仅在控制中心显示」。
 3. **桌面隐藏小横条**（已完成）
    隐藏桌面底部手势小横条，进入应用后自动恢复；透明度渐变时长可调。
+4. **小横条跟随应用动画**（已完成，独立开关）
+   小横条跟随应用卡片移动，收尾还原。
 
 ### 明确不做
 
@@ -36,29 +38,35 @@
 |---|---|---|
 | 状态栏图标隐藏 | ✅ 可用 | SystemUI 侧 hook 生效，含控制中心联动 |
 | 桌面隐藏小横条 | ✅ 可用 | 进入应用自动恢复，渐变时长可调 |
-| 状态栏跟随应用动画（实验） | ✅ 可用（实验） | 已用「第二块状态栏窗口 + 原生双栏」实现，开合两个方向都跟手 |
-| 小横条跟随 | ✅ 可用 | 照 3.0 自建「每任务导航栏容器」，镜像跟着卡片走 |
+| 状态栏跟随应用动画（实验） | 🧪 可用（实验） | 真实第二块 `StatusBarWindowControllerImpl` + `StatusBarInitializerImpl` 内容栈；原生双栏跟随；已知极快速连续打断仍可能偶发失效 |
+| 小横条跟随 | ✅ 可用 | 照 3.0 自建「每任务导航栏容器」，镜像跟着卡片走；开关独立于状态栏跟随（`hidepill_nav_follow_enabled`） |
+| 状态栏跟随·图标明暗 | ✅ 已修 | 应用 appearance 被 3.0 区域守卫拦掉；已放行守卫并去掉镜像层手工染色，由 SystemUI LightBarController 决定真栏图标明暗 |
+| 状态栏跟随状态机还原 | 🧪 实验 | 按 3.0.4.0 还原 `resetBarState` / `shouldHandleStatusBarAnimation` / `shouldNeedReparentToTopAppTask` / `onTaskAppearedForCaptionBar`，保留 Android 17 的 `homeTaskonTop` 修正；最近任务状态 13/14/15 → 7/3/0 |
+| 页面系统栏外观（App 内） | ✅ 可用 | 状态栏/导航栏统一透明、edge-to-edge；图标明暗跟随 App 主题 |
+| Root 权限入口 | ✅ 已改 | 首页「获取 Root 权限」，明确请求 Root 授权及用途 |
+| 关于页赞助 | ✅ 已加 | 赞助页展示微信赞赏码和支付宝收款码 |
+| 诊断入口/功能 | ✅ 已移除 | 关于页导出入口、App 自动导出、SystemUI/WM 的 Settings.Global 诊断写入与诊断轮询全部删掉 |
+| 调试遗留清理 | ✅ 已清理 | 删掉 `hidepill_appbar_probe`、`hidepill_follow_hold`、`hidepill_route_fix` 等旧调试键读取 |
 
-> **2026-12-13 晚回退说明**：应用户要求，`main` 已回退到 `95873bc`
-> （即用户手上的 `E:\下载\base(1).apk` 对应版本）。之后做的「把隐藏小横条挪进跟随子开关、
-> 应用内小横条常驻、拖拽门、配色反相、删除旧 PillController」等改动**全部撤销**，
-> 代码库当前 = 该提交，工作区干净。
+> **当前发布基线**：经过 rc01 后的多轮验证，0.1.1-rc02 采用 vc170 逻辑作为稳定基线
+> （真实第二栏内容栈 / 窗口状态同步 / 最近任务 13/14/15 映射 / `homeTaskonTop` 修正）；
+> vc171/vc172 的 3.0 全量替换与补发 state7 已回退。
 
 ### 状态栏跟随：最终方案（第二块状态栏窗口 + 原生双栏）
 
-**结论已落地**：绕过「镜像复制条」的过渡方案，直接在 SystemUI 里重造 3.0 的第二块状态栏窗口：
+**结论已落地**：在 SystemUI 里重建 3.0 的第二块状态栏窗口和内容栈，不再只靠静态镜像：
 
-1. `FollowAppBar` 从 `StatusBarWindowControllerImpl.getBarLayoutParamsForRotation()` 取成品 LP，
-   改 `type=2041`、`title="StatusBar1"`，四个旋转各一份独立拷贝（避开 `paramsForRotation` 自引用），
-   用 2041 的 WindowContext `addView`；先 `alpha=0` 上线，2s 后 promote 到 1。
-2. `FollowNative#hookNativeFollow` 把 `BarFollowAnimationUtils.MULTIS_STATUSBAR_ENABLED()` 放开为 true。
-3. `WM DisplayPolicy.addWindowLw` 抓到 type=2041 后做「可见性三连」：
-   `MiuiStatusBarController.updateStatusBar()` → `enableStatusBarVisibility(1)` →
-   `WindowState.show(false,true)` → `DisplayPolicy.updateSystemBarAttributes()`。
-4. 第二块栏的像素由 Home 栏「窗口表面」镜像提供（`mirrorSurface` 挂进 2041 窗口表面）。
+1. `FollowAppBar` 通过 Dagger 组件 / `StatusBarWindowControllerStore` 取得控制器工厂，
+   用 2041 WindowContext 创建第二块真实 `StatusBarWindowControllerImpl` 与 `StatusBarWindowView`；
+   通过 `StatusBarInitializerStore` 创建第二个 `StatusBarInitializerImpl`，启动系统 Compose
+   状态栏内容后挂入窗口。
+2. 第二块控制器与 Home 控制器同步 `apply`、旋转/高度计算和 `mCurrentState`；
+   真实内容创建失败时才回退旧的 raw View + 镜像方案。
+3. `FollowNative#hookNativeFollow` 放开 `BarFollowAnimationUtils.MULTIS_STATUSBAR_ENABLED()`，
+   负责 type=2041 的可见性、system bar attributes 与内容挂载。
+4. 动画由原生 `MiuiStatusBarController` / `BarFollowAnimationImpl` 双栏通路驱动。
 
-实测：`fnAB=1`、`isAppTaskBarReady` / `appBarParentIsValid` 全部通过、`animateStatusBarTo` 每帧驱动
-`updateHomeBarAlpha`，开合应用状态栏跟随卡片。
+实测状态栏跟随由第二块状态栏窗口和原生 `animateStatusBarTo` 驱动；状态机与最近任务状态映射见上表。
 
 **历史背景（曾经的错误路线，留作记录）**：
 
@@ -72,7 +80,7 @@
   Windows 下 7-Zip 25.01 不支持（`-text4` 也不认），要读得自带 EROFS 解析器；已写出
   `work/ext4tool.py`（ext4）但 EROFS 解析未写。结论不影响主线：HBF 的调研文档已给出同一结论。
 
-所以采用 **SurfaceControl 镜像跟随**（HBF 4.x 验证过的方案，本机已实测可用）：
+**早期 SurfaceControl 镜像跟随方案（现保留为真实内容创建失败时的回退）**：
 
 ```
 mirror = SurfaceControl.mirrorSurface(状态栏表面)   // 复制一份状态栏内容
@@ -274,7 +282,7 @@ Scaffold 布局里**标题与背景带都不渲染**（整页顶部空白）。�
 
 ### 交互规范
 
-1. **功能开关默认全部关闭**：`hidepill_pill_enabled` / `hidepill_sb_enabled` / `hidepill_follow_enabled` 缺省均为 `0`
+1. **功能开关默认全部关闭**：`hidepill_pill_enabled` / `hidepill_sb_enabled` / `hidepill_follow_enabled` / `hidepill_nav_follow_enabled` 缺省均为 `0`
 2. **总开关与功能开关严格分离**
    - 首页「启用模块」= `hidepill_enabled`（总开关）
    - 功能页开关各自独立，**不得复用同一个键**
@@ -284,7 +292,7 @@ Scaffold 布局里**标题与背景带都不渲染**（整页顶部空白）。�
    - 总开关关闭 → 不弹额外卡片，仅靠开关置灰 + 副标题「模块总开关已关闭，设置暂不生效」
 4. **子页入口始终可点**：即使总开关关闭也能进入子页，便于查看/预配置
 5. **入口副标题是常驻描述**，不显示启用状态
-   - 小横条功能 → `隐藏桌面底部的手势小横条`
+   - 小横条功能 → `隐藏桌面底部的手势小横条、小横条跟随应用动画`
    - 状态栏功能 → `状态栏图标隐藏、状态栏跟随应用动画`
 6. **副标题文案句式统一**
    ```
@@ -298,7 +306,7 @@ Scaffold 布局里**标题与背景带都不渲染**（整页顶部空白）。�
 
 ```
 首页   模块激活状态卡片 / 启用模块（总开关）/ 打开 LSPosed / 重新检测 / 重启系统界面
-功能   小横条功能 → 桌面隐藏小横条 + 渐变时长 + 恢复默认
+功能   小横条功能 → 桌面隐藏小横条 + 渐变时长 + 小横条跟随应用动画 / 恢复默认
        状态栏功能 → 状态栏跟随应用动画 / 状态栏图标隐藏 / 仅在控制中心显示 / 恢复默认
 主题   跟随系统 / 浅色 / 深色 / 悬浮导航栏 / 背景模糊
 关于   版本 / 开发者 / 反馈 / 致谢
@@ -308,19 +316,23 @@ Scaffold 布局里**标题与背景带都不渲染**（整页顶部空白）。�
 
 ## 四、版本命名规范
 
-测试阶段使用**语义化 rc 命名**，不随每次改动跳号。
+预发布用**语义化 rc 命名**，正式版就是纯 `0.x.x`；开发期间**只动 versionCode，不动 versionName**，**要发布时才把 versionName +1**。
 
 ```
-对外版本号   0.1.x-rcNN
-             · 当前：0.1.1-rc01
-             · 同一 0.1.x 内只递增 rcNN（rc02、rc03…）
-             · 某项功能真正可用后才推进 0.1.x
-             · 状态栏跟随没做完之前，一直停在 0.1.1-rcNN
+对外版本号   预发布  0.x.x-rcxx    例：0.1.1-rc01、0.1.1-rc02 … 0.1.1-rc10
+             正式版  0.x.x        例：0.1.1、0.1.2、0.2.0
+             · x 是数字占位，写小写 x，不写成 X / NN / *
+             · 当前：0.1.1-rc01（预发布）—— 开发期间保持不变
+             · **只在正式发布时 +1**（对外发版、出正式版前），只递增最后一位，不回退、不跳号：
+               预发布进 rcxx（rc01→rc02…rc10），正式版进第三位（0.1.1→0.1.2）
+             · rc 系列测稳、某项功能真正可用 → 摘掉 rc 出正式版，并照常 +1（如 rc02 → 0.1.2）
+             · 下一个功能块开始 → 从 0.x.x-rc01 起步
+             · 状态栏跟随没做完之前，一直停在 0.1.1-rcxx，不出 0.1.1 正式版
 
 versionCode  纯「安装序号」，与对外版本号解耦
              · Android 要求覆盖安装时递增
-             · 只在需要出包安装时 +1，改代码不必每次都动
-             · 当前：145
+             · **每一次出包都 +1**（147 → 148 → …），不管 versionName 有没有变、发不发布
+             · 当前：147
 ```
 
 对应代码位置：`app/build.gradle.kts` 的 `versionCode` / `versionName`，均已加注释说明分工。
@@ -339,6 +351,7 @@ versionCode  纯「安装序号」，与对外版本号解耦
 | `hidepill_sb_qs_only` | 仅在控制中心显示 | 0 |
 | `hidepill_sb_reset` | 恢复默认信号（时间戳） | — |
 | `hidepill_follow_enabled` | 状态栏跟随应用动画 | 0 |
+| `hidepill_nav_follow_enabled` | 小横条跟随应用动画（独立开关） | 0 |
 | `hidepill_follow_diag` | 跟随功能自检串 | — |
 | `hidepill_pkgs` | 小横条目标包名 | `com.miui.home` |
 | `hidepill_sb_diag` | 状态栏自检串 | — |
@@ -388,6 +401,34 @@ hook DisplayPolicy.removeWindowLw → 同一对象时清空
 - **不要手改 `/data/adb/lspd/config/modules_config.db`**：会被框架缓存覆盖；用 CLI
 - 转场帧抓不到（`screencap` 单帧约 40ms），视觉验证只能靠人工或录屏抽帧
 
+### 状态栏图标明暗：3.0 的做法与本模块对应（2026-12-19 修正）
+
+- **3.0**：图标深浅由 `WindowState.mAttrs.insetsFlags.appearance` 的
+  `APPEARANCE_LIGHT_STATUS_BARS (0x8)` 位决定（浅色背景要深色图标）；WM 通过
+  `getDisplayIdWithStatusIdBit` 把外观按 statusId 0/1 路由给对应的状态栏，
+  SystemUI 的 AOSP `LightBarController` 按 appearance 去改图标，**WM 层没有手工改颜色**。
+  DisplayPolicy 里还有一道 3.0 的「区域归属守卫」
+  `checkTaskBarAppearanceChangedByStatusId(statusId, regions)`：保存的区域 map
+  把应用任务标成 key=1、桌面/最近任务标成 key=0，key 与 statusId 不一致就直接 return，
+  防止一块栏的外观去刷另一块栏。
+- **本模块（OS4）真正的问题**：OS4 的 SystemUI 只有一块真正的状态栏视图，
+  `StatusBarModePerDisplayRepository` 只接受 `displayId == 0` 的 appearance。
+  我们为了让应用外观落到这块真栏上，把 `getDisplayIdWithStatusIdBit` 强制成 0；
+  但区域 map 里应用任务仍标记为 key=1，于是守卫按 `key=1 != 0` 把每次应用内
+  appearance 更新都拦掉了（`mLastAppearance` 不更新、SystemUI 也收不到新 appearance）。
+  这就是「进二级页面再返回后状态栏图标还是和背景同色」的根因，和配色矩阵无关。
+  - 修复：同时 hook `BarFollowAnimationImpl.checkTaskBarAppearanceChangedByStatusId`
+    让它返回 false（相当于把应用区域的归属改判给 display 0），应用 appearance 才能真正
+    更新 `DisplayPolicy.mLastAppearance` 并下发到 SystemUI 的 LightBarController。
+  - 删掉镜像层手工 `setColor(INVERT/IDENTITY)`：图标颜色完全交给 SystemUI 的
+    LightBarController 按 appearance 画在真栏上，第二块栏只是实时镜像（对齐 3.0 的
+    「外观由 LightBarController 处理」）。诊断字段 `fnRt=` 后新增 `/g` 表示守卫放行次数，
+    `fnAp=` 显示最后收到的 appearance 值。
+- **App 内页面**：三个 Activity 统一走 `ApplySystemBars`，状态栏/导航栏透明、edge-to-edge，
+  图标明暗只看 Miuix 主题亮度（深色主题用浅色图标），不再依赖 style 里写死的
+  `windowLightStatusBar=true` 或 `enableEdgeToEdge` 的“跟随系统”判断；
+  从二级页面返回主页面时外观保持一致。
+
 ---
 
 ## 七、进度记录
@@ -407,6 +448,36 @@ hook DisplayPolicy.removeWindowLw → 同一对象时清空
 | 2026-12-13 | 0.1.1-rc01 | 3.0 逆向资料归档：把 `system_ext.img` push 到手机 `mount -t erofs -o loop,ro` 后 `adb pull`，拿到 3.0 的 `miui-services.jar` / `MiuiSystemUI.apk`，定位到 `MiuiNavigationBarController` 全貌（详见 `work/ref3/`）|
 | 2026-12-13 | 0.1.1-rc01 | 多次实验后**全部回退**：小横条常驻/拖拽门/配色反相/删除旧 PillController/隐藏开关挪进跟随子页 —— 应用户要求 `main` 回到 `95873bc`（= 用户的 `base(1).apk`）|
 | 2026-12-13 | 0.1.1-rc01 | 发布准备：`CHANGELOG.md` 撰写更新说明；跟随开关标题标注「（实验）」；推送 `main`（47 提交）并创建 **预发布** `v0.1.1-rc01` + 上传 APK |
+| 2026-12-14 | 0.1.1-rc01 | **版本命名规范改为：预发布 `0.x.x-rcxx`、正式版纯 `0.x.x`**（小写 x 占位），versionName 不动（仍 `0.1.1-rc01`），只按版递增 versionCode（145 → 147），正式发布前再让 name +1；本机已用 vc147 编出 release 验证通过；同步了 `app/build.gradle.kts` 注释、`README.md`、`CHANGELOG.md` 的写法；项目落到本机 `/sdcard/HyperStatus`（仓库 `e987de8`），本机 JDK 21 + Gradle 9.6.0 + SDK 37.2 已能编出 debug/release APK |
+| 2026-12-19 | 0.1.1-rc01 | **删除诊断入口与诊断功能**：关于页移除「导出诊断」；MainActivity 移除自动导出与 exportDiagnostics；FollowNative 移除诊断写入/快照历史/summary 与启动诊断轮询（维护轮询保留 attachBarContent/forceNavVisible），移除 appearance 诊断 hook 与探针计数；StatusBarController 移除 sb_diag 写入/apiDump；FollowAppBar 移除 appbar_diag 发布和 appearance receiver 诊断；Config 删除 KEY_SB_DIAG/KEY_FOLLOW_DIAG/KEY_FOLLOW_HIST；保留 HookStatus 激活检测与 hidepill_appbar_real 功能标记；versionCode 175 → 176 |
+| 2026-12-19 | 0.1.1-rc01 | **关于页新增赞助入口**：关于页「反馈与建议」后增加「赞助」；新增 SponsorActivity（PageScaffold，标题「赞助」），页内展示用户提供的微信赞赏码与支付宝收款码（drawable-nodpi/sponsor_wechat.webp、sponsor_alipay.jpg），顶部感谢说明；逻辑仍基于 vc170；versionCode 174 → 175 |
+| 2026-12-19 | 0.1.1-rc01 | **基于 vc170 逻辑改首页权限文案**：首页未授权项标题改为「获取 Root 权限」，说明明确写出需要 Root 授权、否则无法写入系统设置/保存开关/检测模块状态；未授权激活提示也改为「尚未获取 Root 权限…」；授权成功提示改为「已获取 Root 权限」。代码其余逻辑保持 vc170 回退状态，versionCode 173 → 174 |
+| 2026-12-19 | **0.1.1-rc02** | **整理并发布 0.1.1-rc02 预发布**：versionName 0.1.1-rc01 → 0.1.1-rc02，versionCode 176 → 177；移除诊断入口/自动导出/Settings.Global 诊断写入并清理相关代码；README、CHANGELOG、PROJECT 整理为发布状态；基于 vc170 状态栏逻辑，保留 Root 权限文案与关于页赞助入口 |
+| 2026-12-19 | 0.1.1-rc01 | **回退到 vc170 功能（用户要求）**：撤销 vc171 的 3.0 updateBarState/checkBarAlpha/mCurrentTaskIsTop 覆盖（恢复 4.0 homeTaskonTop 门控与 FollowState 的 isVisible&&isOnTop 收紧），撤销 vc172 的补发 state7；源码行为回到 vc170（含 13/14/15→7/3/0 映射、second StatusBarWindowController/Initializer 真实栈、per-token 窗口状态转发、四个 3.0 WM 方法）。为满足版本号只增不减并允许直接覆盖 vc172，重新出包为 vc173，功能等同 vc170；原版 vc170 APK 仍在；versionCode 172 → 173 |
+| 2026-12-19 | 0.1.1-rc01 | **补发 3.0 桌面缺失的 noStartActivityAppOpen(7) 状态**：vc171 日志失败现场是 `fta1`（应用焦点）、current/assoc task 111、home task 000、`st-1`、`la0,lh1`——应用已聚焦且 home 不可见，栏却停在家；说明 4.0 Flutter 最近任务/桌面在「home/recents 图标打开应用」时不再发 3.0 的状态 7（3.0 StateManager.onIconClick→animToFullScreen 会发），状态机停在旧 home 帧。现 FollowNative.onReady 识别 home/recents→app 的打开过渡（changes 含 activityType 2/3 + app open），补调用 native `BarFollowAnimationImpl.updateBarState(info,7)`，即 3.0 桌面原本会发的状态；诊断加 `fnS7`；versionCode 171 → 172 |
+| 2026-12-19 | 0.1.1-rc01 | **继续彻底还原 3.0 WM 逻辑**：恢复 Follow3 的 updateBarState 3.0 行为（4.0 用 homeTaskonTop 跳过 0/1 时按 3.0 补发 home/recents）；新增 hookCheckBarAlpha 直接用 3.0 checkBarAlpha 替换 4.0（含 homeBarParent/appBarParent/特殊状态/stopFolme/alpha 全部）；hook updateTopTaskVisible 把 4.0 新增 mCurrentTaskIsTop 清回 false，使 4.0 startStatusBarAnimation 结尾逻辑与 3.0 等价。去掉 FollowState 对 homeTaskonTop 的收紧，回到 3.0 的 isVisible 语义（依赖已还原的 13/14/15→7/3/0 状态映射）；versionCode 170 → 171 |
+| 2026-12-19 | 0.1.1-rc01 | **补全最近任务-状态栏跟随的状态映射**：3.0 最近任务手势状态由 MiuiHome 的 BarFollowAnimationRunnerImpl → IBarFollowAnimationRunner → Transitions → WM updateBarState 驱动：taskSnapshot(6) 手势开始、crossSafeArea(3) 越过安全区、toRecents(0) 进入最近任务、noStartActivityAppOpen(7) 点卡片回应用。4.0 Flutter 桌面新增 13/14/15 并都出现在日志；vc169 映射 13→7、15→0，vc170 再把 14(WALLPAPER_BLUR_READY) 映射回 3(crossSafeArea)，至此 4.0 新增的 13/14/15 全部有 3.0 对应；versionCode 169 → 170 |
+| 2026-12-19 | 0.1.1-rc01 | **还原最近任务页的 3.0 状态契约**：检查 3.0 MiuiHome（Java）StateManager/NavStubView：点击最近任务卡片 animToFullScreen 发 noStartActivityAppOpen(7)，进入最近任务发 toRecents(0)；4.0 BarFollowAnimationImpl 新增 STATE_RECENTS_CARD_TO_APP=13、WALLPAPER_BLUR_READY=14、TO_RECENTS_STACKED=15。现把 13 映射回 7、15 映射回 0，14 保持丢弃；4.0 Shell 的 MultipleSplit UI 逻辑不动。最近任务页面本体在 4.0 是 Flutter MiuiHome，不在 com.android.systemui 作用域；可还原的是手势状态契约和已还原的 per-token 窗口控制器；versionCode 168 → 169 |
+| 2026-12-19 | 0.1.1-rc01 | **继续还原 per-token 窗口状态**：3.0 每块状态栏有自己的 StatusBarWindowController，Home 控制器的 force/visibility、旋转/高度计算、旋转回调会作用到它自己；4.0 只剩 Home 控制器。现 hook `StatusBarWindowControllerImpl` 的 apply/calculateStatusBarLocationsForAllRotations/refreshStatusBarHeight，Home 调用后同步转发给真正的第二块控制器，并共享 mCurrentState；真实创建完成后补算第二块位置；versionCode 167 → 168 |
+| 2026-12-19 | 0.1.1-rc01 | **开始还原 3.0 被 4.0 删除的第二块状态栏窗口/内容栈**：FollowAppBar 不再只加空 View：从 4.0 的 `StatusBarWindowControllerStore.controllerFactory`（SwitchingProvider$29）用 2041 WindowContext 造第二块真正的 `StatusBarWindowControllerImpl` + `StatusBarWindowView`；从 Dagger 组件的 `multiDisplayStatusBarInitializerStoreProvider`/`factory`（$233）建第二个 `StatusBarInitializerImpl`（共享 home 的 repo/rootFactory/componentFactory），启动系统 Compose 状态栏内容后 addView；失败则回退旧的 raw View+镜像。成功时 Settings `hidepill_appbar_real=1`，FollowNative 不再挂镜像；诊断 appbar 增 real= 状态；versionCode 166 → 167 |
+| 2026-12-19 | 0.1.1-rc01 | **继续还原 3.0 的 WM 方法**：保留 FollowState 的 13/14/15 过滤与 homeTaskonTop 收紧；重新引入精简 Follow3（只还原 resetBarState、shouldHandleStatusBarAnimation、shouldNeedReparentToTopAppTask、onTaskAppearedForCaptionBar 四个 3.0 实现），刻意不恢复 3.0 updateBarState 的无条件 home 更新（Android17 上 home task 会 visible-but-not-top，4.0 的 homeTaskonTop 门控必须保留）；versionCode 165 → 166 |
+| 2026-12-19 | 0.1.1-rc01 | **修正 4.0 added homeTaskonTop 的 Android17 语义**：vc164 仅过滤 13/14/15 仍失效，说明状态集合不是主因。历史病态现场里 `mHomeTask` 的 isVisible=1 但 isOnTop=0（home task 仍可见但已不在顶层），而 4.0 在 updateBarState/checkBarAlpha 新增的 homeTaskonTop 门控使用 `isVisible()`，导致 app 焦点下仍把栏切回 home；3.0 的 updateBarState 并没有这个门控。现 hook `MiuiStatusBarController.homeTaskonTop()`，改为 `isVisible && isOnTop`，恢复“home 在顶层”的语义；其余保持 4.0 原生 + 过滤 new states；诊断加 `fzT`（命中次数）；versionCode 164 → 165 |
+| 2026-12-19 | 0.1.1-rc01 | **继续按 3.0 对照：3.0 桌面也没有 13/14/15 状态；移除 Follow3 旧覆盖，只保留状态过滤**：从 3.0.4.0 的 MiuiHome（Java 版，`StateNotifyUtils.sendStateToShell`）确认 3.0 状态字符串→数字只有 toRecents=0、toHome=1、toAnotherApp=2、crossSafeArea=3、quickSwitchAnimEnd=4、closeWindow=5、taskSnapshot=6、noStartActivityAppOpen=7、toCurrentApp=9、finishRecentDirectly=10、toStatusBar=11、startControlAppWindow=12，根本没有 13/14/15；4.0 桌面是 Flutter 版且 Shell 新增处理 13/14/15。vc163 把 Follow3 的 3.0 旧覆盖重新打开后又回到失效；vc164 只保留 FollowState 丢弃 13/14/15，其余全用 4.0 原生逻辑（不再安装 Follow3，删除 Follow3.java）；versionCode 163 → 164 |
+| 2026-12-19 | 0.1.1-rc01 | **按 3.0 的状态集合过滤 4.0 新增手势状态，移除自己写的 FollowSync**：对照确认 3.0 SystemUI 内含 WS Shell（3418 个 com.android.wm.shell 类），`RecentsTransitionHandler` 没有 gesture wrapper；4.0 把 Shell 拆成 `Miui-WindowManager-Shell.jar` 并新增 MultipleSplit（262 类、3.0 无），其 `RecentsTransitionHandler$1.onGestureStateUpdated` 会处理并转发新状态 13/14/15；而 3.0/4.0 的 `BarFollowAnimationImpl$8` switch 都只定义 0..12，4.0 `shouldHandleStatusBarAnimation` 却把 13/14/15 当成正常状态。日志里失败正是从 st13/14/15 开始。故新增 FollowState：在 WM bar follow 入口吞掉 state>12（不写 mStatusState，不改 fg/last）；删除 FollowSync 及其 home 压制/状态清理逻辑；恢复 Follow3 的 3.0 原方法实现（含 3.0 shouldHandle 公式）。第二块栏内容仍是镜像（3.0 的 MultiStatusBar* 整套被 4.0 删除），待后续按 3.0 栈移植；versionCode 162 → 163 |
+| 2026-12-19 | 0.1.1-rc01 | **压住 state0/1 的 home/recents 栏更新**：161 日志显示 `fta1`（焦点仍是应用任务）、`st1/fg1`、home task 仍 visible，应用栏却被 updateBarState 的 state1 一次次切回 home；`fsY=24` 证明补状态有跑，`fsK=304` 大部分是 home 正常跳过。现 FollowSync 在焦点是可见全屏应用时：hook `updateStatusBarToHome/ToRecents` 阻止其把栏切回 home，清掉 state 0/1 与 mFullGestureProcessing；焦点变成 home 任务时再调用原生 updateStatusBarToHome 恢复 home 栏；`apply` 也清 state 0/1，诊断加 `fsH/fsHo/frq`；versionCode 161 → 162 |
+| 2026-12-19 | 0.1.1-rc01 | **去掉 FollowSync 的过渡门控**：160 日志 `fsY=56` 说明补状态在生效，但失效历史长期是 `tr1,ftk=111,la0/lh1`、final 是 `tr1, st-1, as10, ct11, la0/lh1`。同步只在「打开过渡且 sOpeningTask 匹配、2.5s 内」动作；该机 topRoot.inTransition 会长时间为 true，反复打断后 2.5s 外/任务不匹配就不再补状态。现改为只要焦点是 visible、请求状态栏的全屏应用窗口就补，不再看 inTransition/isOnTop/sOpeningTask；诊断加 `fsK/fsL`（跳过计数与最近原因）及 `fta/ftid/ctid`；versionCode 160 → 161 |
+| 2026-12-19 | 0.1.1-rc01 | **改为补齐失效的原生任务状态**：159 时间线显示失效时 `st15,rep1,as00,ct10`，当前任务变成不可见旧任务、应用栏被送回出生父层；旧版按 3.0 覆盖的 reset/update/shouldHandle/shouldNeedReparent/onTaskAppeared 反而会把尚未可见的任务写进 `mCurrentTopTask`。现停用 Follow3 全部旧覆盖（保存 4.0 自己的 shouldBeVisible / mCurrentTaskIsTop 判断），新增 `FollowSync`：在焦点变化、打开过渡、动画收尾和 1.5s 巡检时，用当前**可见焦点应用窗口**的 Task 补写 mCurrentTopTask/可见性/state>12 归一，再调用原生 `reparentStausBarToAppTask()` + `updateStatusBarAppOpen()`，不自己写 alpha；诊断加 `fs=`、`ftk=`、`fv=`；versionCode 159 → 160 |
+| 2026-12-19 | 0.1.1-rc01 | **根据 158 时间线定位到 state 14/15 问题**：hist 里正常阶段 `st=-1,la1,lh0`，失效阶段出现 `st14→st1, ft1(应用焦点) 但 la0,lh1`。3.0 的 `BarFollowAnimationImpl$8` switch 只定义 state 0..12；本机手势回调会给出 14/15。4.0 `shouldHandleStatusBarAnimation` 只把 0/1/3/12 当特殊状态，14/15 会走 `updateStatusBarAppOpen` 快路径（只 animate alpha，不 reparent/不更新关联任务），所以一旦出现 14/15，后续开合就不再显示第二块栏；另外我们之前把 shouldHandle 覆盖成 3.0 公式会让 state 1 也走快路径，已回退为保留 4.0 对 0..12 的处理。现在对 state>12 强制返回 false → 走完整 `startStatusBarAnimation`；versionCode 158 → 159 |
+| 2026-12-19 | 0.1.1-rc01 | **记录“重启后正常、过一会儿失效”的时间线**：诊断追加 `hidepill_follow_hist`（每 1.5s 一条、最近 16 条快照）；`fnNs` 增加屏幕/锁屏、powermanager、BarFollowAnimationImpl 的省电/强制黑/支持跟随/全手势/导航模式、任务 shouldBeVisible/isVisible/isOnTop、顶层是否 inTransition、焦点窗口类型、原生任务可见标志等；versionCode 157 → 158 |
+| 2026-12-19 | 0.1.1-rc01 | **加现场诊断，定位快速开合时第二块栏的窗口状态**：`hidepill_follow_diag` 追加 `fnNs=`（原生控制器 reparent/associatedTask/currentTopTask/isVisible/mLastAppBarVisible/容器 surface/窗口 alpha/hidden 等）；`Follow3` 事件写入 fnEv（f3R/f3S/f3P/f3T）；模块 App 启动时自动把所有诊断键导出到 `Download/DSH-Go/hidepill_diag_<时间>.txt`（关于页也加「导出诊断」）；versionCode 156 → 157 |
+| 2026-12-19 | 0.1.1-rc01 | **继续按 3.0.4.0 对照补差**：又确认两处 4.0 额外条件——① `MiuiStatusBarController.shouldNeedReparentToTopAppTask()` 4.0 多要求 `mCurrentTaskIsTop`，快速开合时该标志未更新就不 reparent 应用栏；按 3.0 去掉该要求；② `BarFollowAnimationImpl.onTaskAppearedForCaptionBar` 4.0 多要求 `task.shouldBeVisible(null)` 才写 `mCurrentTopTask`，快速开合时任务还不可见就不更新目标；按 3.0 在应用全屏任务出现时直接写（并在普通调用后补设 home task）；诊断新增 `f3Rp`/`f3Tk`；versionCode 155 → 156 |
+| 2026-12-19 | 0.1.1-rc01 | **按 OS3.0.4.0 原生逻辑修快速开合掉状态栏**：下载红米 Turbo 4 Pro 的 `OS3.0.4.0.WOLCNXM` OTA（`onyx-ota_full-OS3.0.4.0.WOLCNXM-user-16.0-8390fb1aa7.zip`），从 payload 解出 `system_ext`（sha256 与 OTA 清单一致）并反编译对照 3.0/4.0 `BarFollowAnimationImpl`、`MiuiStatusBarController`：① 3.0 `resetBarState` 不因 `topRootTask.inTransition()` 跳过状态栏 reset（4.0 挪到最前面直接 return，快速开合时状态栏 reset 丢失）；② 3.0 `updateBarState` state 0/1 不要求 `homeTaskOnTop`（4.0 多此条件）；③ 3.0 `shouldHandleStatusBarAnimation` 没有 `mFullGestureProcessing` 门控。新增 `Follow3` 在 4.0 上补回这三处 3.0 行为；移除 `Follow4` 自写的状态栏 alpha 强拉/看门狗（仅保留小横条 alpha 纠正）；诊断新增 `f3=` 计数；versionCode 154 → 155 |
+| 2026-12-19 | 0.1.1-rc01 | **继续修快速开合时应用上没有第二块状态栏**：核对 OS4 `MiuiStatusBarController` 字节码后确认真正控制显隐的是 `mTaskBarData.mAppBarContainerSurface`（`updateAppBarAlpha` 里 setAlpha 的就是它），之前 Follow4 写的是 `getAppSurface()` 且写的是已 apply 过的旧事务、根本不会生效；现在：① `updateAppBarAlpha` 改为 before hook，把原生 alpha 参数改为 1 并先确保容器已 reparent；② 新增 `ensureStatusAppBarVisible` 看门狗（过渡 finish 后 180ms + 每 1.5s 兜底）：应用在前台、不在过渡、且应用请求显示状态栏时，必要时调用 `reparentStausBarToAppTask` 并写 `mAppBarContainerSurface` alpha=1+show；沉浸式/全屏隐藏时不强拉；诊断 `f4Sb` 计数；versionCode 153 → 154 |
+| 2026-12-19 | 0.1.1-rc01 | **修「快速打开/关闭应用时应用上没有状态栏」**：① `FollowAppBar` 第二块状态栏窗口创建即 `lp.alpha=1`（3.0 语义），不再先置 0 再等 2s `promote()`；② 移植 `Follow4`（晚些版本的 3.0 语义纠正）：hook `MiuiStatusBarController.updateAppBarAlpha` 及小横条高频 alpha 方法，应用在前台且不在过渡中时把应用侧状态栏/小横条 alpha 断言回 1；状态栏与小横条修复分别由 `hidepill_follow_enabled` / `hidepill_nav_follow_enabled` 控制；诊断串追加 `f4=...`；versionCode 152 → 153 |
+| 2026-12-19 | 0.1.1-rc01 | **修第三方 App 二级页面返回后状态栏图标仍与背景同色**：根因是强制 `getDisplayIdWithStatusIdBit` 返回 0 后，`DisplayPolicy` 的 3.0 区域归属守卫 `checkTaskBarAppearanceChangedByStatusId` 仍把应用区域当 key=1，导致所有应用内 appearance 更新被 return，`mLastAppearance` 不更新、SystemUI 也收不到；已 hook 该守卫返回 false（放行），并删除镜像层手工 `setColor(INVERT/IDENTITY)`，图标明暗改回完全由 SystemUI LightBarController 按 appearance 原生处理（3.0 语义）；诊断 `fnRt` 增加 `/g` 放行计数；versionCode 151 → 152 |
+| 2026-12-19 | 0.1.1-rc01 | **清掉遗留调试代码**：关闭应用时闪红来自 `FollowAppBar` 里的调试红底 `hidepill_appbar_probe`（旧实验遗留的 Settings.Global 键，手机上可能还残留为 1）；已删除红底 probe，顺带删掉 `hidepill_follow_hold`（不收尾/下移 200px）和 `hidepill_route_fix`（外观路由开关）两个调试键及其分支，行为固定为正常收尾 + 始终纠偏；versionCode 150 → 151 |
+| 2026-12-19 | 0.1.1-rc01 | **修「关闭二级页面后状态栏变色、与背景看不清」**：① HyperOS 3.0 的外观是 `APPEARANCE_LIGHT_STATUS_BARS(0x8)` 驱动图标明暗（3.0 由 LightBarController/statusId 做），本模块镜像层之前只在浅色时 `setColor(INVERT)`、深色时从不还原，浅色二级页返回深色页后反相残留 → 改为深色显式写回单位矩阵、且内容已挂好也刷新配色；② App 内三个页面统一 `ApplySystemBars`（重新 enableEdgeToEdge + 按 Miuix 主题亮度设置 `isAppearanceLightStatusBars/NavigationBars` + 透明状态栏/导航栏），修掉主页面没开 edge-to-edge、theme 写死 `windowLightStatusBar=true` 导致的深色模式返回主页图标变深看不清；versionCode 148 → 150（最终出包） |
+| 2026-12-19 | 0.1.1-rc01 | **把「状态栏跟随」和「小横条跟随」拆成两个独立开关**：状态栏跟随仍用 `hidepill_follow_enabled`（状态栏功能页），小横条跟随新增 `hidepill_nav_follow_enabled`（小横条功能页，标题「小横条跟随应用动画（实验）」）；`FollowNative` 的入口、状态栏/小横条挂载、看门狗与诊断都按两个开关分别判断（`fnNavOn`）；小横条页的「恢复默认」同时关闭小横条跟随；versionCode 147 → 148 |
 | 2026-12-13 | 0.1.1-rc01 | 仓库门面更新：`README.md` 重写（功能表加入状态栏跟随/小横条跟随、原理简版、双作用域安装、diag 调试、JDK 21 + SDK 37 构建、已知限制）；GitHub description 换成带三项能力的版本，homepage 指向酷安，topics 补 `lsposed/xposed/hyperos/miui/statusbar/systemui/android/module` |
 
 ---
